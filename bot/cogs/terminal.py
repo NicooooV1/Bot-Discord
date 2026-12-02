@@ -422,7 +422,8 @@ class TerminalSession:
         await self.console.close()
 
 
-class TextModal(GatedView, discord.ui.Modal, title="Terminal — saisir du texte"):
+# discord.py 2.7 : Modal n'est plus une View -> pas de GatedView ; porte reposée dans on_submit
+class TextModal(discord.ui.Modal, title="Terminal — saisir du texte"):
     # La porte de cette modale est PLUS SPÉCIFIQUE que les tiers G/M/O : propriétaire de
     # LA session console + 2FA. Elle est reposée dans on_submit ci-dessous (une modale
     # peut être soumise longtemps après son ouverture, 2FA expiré entre-temps).
@@ -458,7 +459,8 @@ class TextModal(GatedView, discord.ui.Modal, title="Terminal — saisir du texte
         await sess.send_input(text + "\r", itx.user, text or "<Entrée>")
 
 
-class IdleModal(GatedView, discord.ui.Modal, title="Terminal — inactivité"):
+# discord.py 2.7 : Modal n'est plus une View -> pas de GatedView ; porte reposée dans on_submit
+class IdleModal(discord.ui.Modal, title="Terminal — inactivité"):
     """Demande la période d'inactivité AVANT d'ouvrir la console (2026-08-14).
 
     Avant, le délai venait uniquement de la conf (`TERMINAL_IDLE_MIN` / `NODE_...`) : une

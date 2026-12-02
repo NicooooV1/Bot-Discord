@@ -24,7 +24,7 @@
 # jour. Le plus exposé des 4 est audioop-lts (0.2.2 = 2025-08-05) : il n'est « déjà
 # installé » que si le venv est postérieur — ce que suggère le template Debian 13 de
 # provision_ct106.sh:13, sans le prouver.
-discord.py==2.5.2
+discord.py==2.7.1
 audioop-lts==0.2.2; python_version >= "3.13"
 influxdb-client==1.50.0
 proxmoxer==2.3.0

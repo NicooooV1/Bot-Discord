@@ -26,7 +26,8 @@ class NeedsTwoFA(app_commands.CheckFailure):
         self.enrolled = enrolled
 
 
-class CodeModal(GatedView, discord.ui.Modal):
+# discord.py 2.7 : Modal n'est plus une View -> pas de GatedView (gate=None de toute façon)
+class CodeModal(discord.ui.Modal):
     """Modale générique de saisie d'un code (TOTP 6 chiffres ou code de secours).
 
     Exemption assumée : c'est la saisie du 2FA elle-même. La barrer derrière une session
