@@ -67,9 +67,27 @@ def mikrotik():
     except OSError:
         return {"reachable": False, "error": "pas de /root/.mt_pw"}
     env = dict(os.environ, SSHPASS=pw)
+    # UNE seule session SSH par relevé : RouterOS 7.25 refuse (« Permission denied », non journalisé)
+    # à partir de ~4 connexions rapprochées ; l'ancienne version en ouvrait 10 → champs vides et
+    # faux mode SECOURS (04/12/2026). Chaque sortie est encadrée par un marqueur `:put "##<i>"`.
+    cmds = ["/system identity print",
+            '/tool netwatch print detail where host=10.3.10.200',
+            '/ip firewall nat print stats where comment~"wg-vpn"',
+            '/ip route print where dst-address=10.3.99.0/24',
+            '/interface wireguard peers print where comment="Hub Aveyron"',
+            "/interface wireguard peers print detail",
+            "/system resource print",
+            "/ip cloud print",
+            '/ip firewall filter print stats where chain=input and dst-port=39671']
+    script = "\n".join(f':put "##{i}"\n{c}' for i, c in enumerate(cmds)) + f'\n:put "##{len(cmds)}"'
+    raw = run(["sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=5",
+               "-o", "BatchMode=no", f"nico@{MT_HOST}", script], timeout=30, env=env)
+    outs = {}
+    for i in range(len(cmds)):
+        m = re.search(rf"^##{i}\r?$(.*?)^##{i + 1}\r?$", raw, re.M | re.S)
+        outs[cmds[i]] = m.group(1) if m else ""
     def mt(cmd):
-        return run(["sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=no", "-o", "ConnectTimeout=5",
-                    "-o", "BatchMode=no", f"nico@{MT_HOST}", cmd], timeout=15, env=env)
+        return outs.get(cmd, "")
     ident = mt("/system identity print")
     if "name:" not in ident:
         return {"reachable": False, "error": "SSH MikroTik KO"}
@@ -133,8 +151,11 @@ def main():
         data["mode"] = "primaire" if primary else "secours"
     else:
         data["mode"] = "inconnu"
-    data["public_dns_nicov1"] = run(["dig", "+short", "+time=2", "@8.8.8.8", "nicov1.fr", "A"]).strip() or None
-    data["dns_matches_wan"] = (data["public_dns_nicov1"] == mt.get("wan_ip")) if mt.get("wan_ip") else None
+    # dig +short écrit « ;; connection timed out » sur stdout en cas d'échec : ne garder qu'une IPv4,
+    # sinon « inconnu » (None) — sinon un simple timeout DNS levait l'alerte « nicov1.fr ≠ IP WAN ».
+    m = re.search(r"^\d+\.\d+\.\d+\.\d+$", run(["dig", "+short", "+time=2", "@8.8.8.8", "nicov1.fr", "A"]), re.M)
+    data["public_dns_nicov1"] = m.group(0) if m else None
+    data["dns_matches_wan"] = (data["public_dns_nicov1"] == mt.get("wan_ip")) if mt.get("wan_ip") and data["public_dns_nicov1"] else None
     data["duration_s"] = round(time.time() - t0, 2)
     print(json.dumps(data, ensure_ascii=False))
 
