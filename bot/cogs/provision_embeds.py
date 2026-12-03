@@ -97,9 +97,10 @@ async def emb_materiel(bot, h=None):
     temps = [(n, v) for n, v in (await inf.ipmi_temps() or []) if v is not None]
     if temps:
         mx = max(v for _, v in temps)
-        # « Temp » = les 4 sondes CPU IPMI écrasées en une : remplacée par le champ Processeurs.
+        # CPU1…n déjà dans le champ Processeurs (« Temp » IPMI = ancienne série écrasée).
         emb.add_field(name="Températures (°C)",
-                      value="\n".join(f"{n}: {v:.0f}" for n, v in temps[:12] if n != "Temp")[:1024] or "—")
+                      value="\n".join(f"{n}: {v:.0f}" for n, v in temps[:12]
+                                       if n != "Temp" and not n.startswith("CPU"))[:1024] or "—")
         if mx >= 40:
             emb.color = fmt.RED if mx >= 60 else fmt.YELLOW
         _p = bot.state.get("prov_prev_mat_temp")

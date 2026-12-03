@@ -345,7 +345,19 @@ from(bucket:"{self._b}")
         return out
 
     async def ipmi_temps(self):
-        return await self.gauge_table("node_ipmi_temperature_celsius")
+        """Sondes IPMI, mais la série « Temp » (4 CPU écrasées en une, valeur d'un CPU au
+        hasard) est remplacée par CPU1…CPUn lus sur coretemp : le max = le CPU le plus chaud."""
+        rows = await self.gauge_table("node_ipmi_temperature_celsius")
+        try:
+            cpus = await self.cpu_package_temps()
+        except Exception:
+            cpus = []
+        if not cpus:
+            return rows
+        rows = [r for r in rows if r[0] != "Temp"]
+        rows += [(f"CPU{n + 1}", v) for n, v, _ in cpus]
+        rows.sort(key=lambda x: x[0])
+        return rows
 
     async def ipmi_fans(self):
         return await self.gauge_table("node_ipmi_speed_rpm")
