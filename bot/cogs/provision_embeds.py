@@ -96,7 +96,7 @@ async def emb_materiel(bot, h=None):
         muettes.append("ventilateurs")
     temps = [(n, v) for n, v in (await inf.ipmi_temps() or []) if v is not None]
     if temps:
-        mx = max(v for _, v in temps)
+        hot, mx = max(temps, key=lambda x: x[1])   # = CPU le plus chaud (ipmi_temps → coretemp)
         # CPU1…n déjà dans le champ Processeurs (« Temp » IPMI = ancienne série écrasée).
         emb.add_field(name="Températures (°C)",
                       value="\n".join(f"{n}: {v:.0f}" for n, v in temps[:12]
@@ -105,7 +105,7 @@ async def emb_materiel(bot, h=None):
             emb.color = fmt.RED if mx >= 60 else fmt.YELLOW
         _p = bot.state.get("prov_prev_mat_temp")
         emb.add_field(name="Δ temp max (depuis refresh)",
-                      value=f"{mx:.0f}°C{_pdelta(mx, _p, '°C')} · seuils ⚠️≥40 / 🔥≥60",
+                      value=f"**{hot}** {mx:.0f}°C{_pdelta(mx, _p, '°C')} · seuils ⚠️≥40 / 🔥≥60",
                       inline=False)
         pending["prov_prev_mat_temp"] = mx
     else:
