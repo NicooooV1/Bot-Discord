@@ -38,6 +38,28 @@ def _pdelta(cur, prev, unit="", dec=0):
     return f" (▲ +{d:.{dec}f}{unit})" if d > 0 else f" (▼ {d:.{dec}f}{unit})"
 
 
+# R820 : CPU1-2 sur la carte mère, CPU3-4 sur le module PEM posé au-dessus. Paquet
+# Linux N = CPU N+1 (vérifié le 03/12/2026 contre les sondes IPMI 3.1 à 3.4).
+_CPU_PLACE = {1: "carte mère · bas", 2: "carte mère · bas",
+              3: "module PEM · haut", 4: "module PEM · haut"}
+
+
+def _cpu_field(cpus):
+    """cpus = [(paquet, actuelle, moyenne 24 h)] -> texte du champ Processeurs."""
+    lines = [f"CPU{p + 1} ({_CPU_PLACE.get(p + 1, '?')}) : **{cur:.0f}** · moy. 24 h "
+             + (f"{avg:.1f}" if avg is not None else "—")
+             for p, cur, avg in cpus]
+    moy = {}
+    for etage, sockets in (("bas", (1, 2)), ("haut", (3, 4))):
+        v = [avg for p, _, avg in cpus if p + 1 in sockets and avg is not None]
+        if len(v) == len(sockets):
+            moy[etage] = sum(v) / len(v)
+    if len(moy) == 2:
+        lines.append(f"Moy. 24 h : bas {moy['bas']:.1f} · haut {moy['haut']:.1f} · "
+                     f"écart haut − bas **{moy['haut'] - moy['bas']:+.1f} °C**")
+    return "\n".join(lines)[:1024]
+
+
 async def emb_materiel(bot, h=None):
     inf = bot.influx
     pending = {}          # baselines de delta à persister APRÈS écriture réussie (#21)
@@ -75,8 +97,9 @@ async def emb_materiel(bot, h=None):
     temps = [(n, v) for n, v in (await inf.ipmi_temps() or []) if v is not None]
     if temps:
         mx = max(v for _, v in temps)
+        # « Temp » = les 4 sondes CPU IPMI écrasées en une : remplacée par le champ Processeurs.
         emb.add_field(name="Températures (°C)",
-                      value="\n".join(f"{n}: {v:.0f}" for n, v in temps[:12])[:1024])
+                      value="\n".join(f"{n}: {v:.0f}" for n, v in temps[:12] if n != "Temp")[:1024] or "—")
         if mx >= 40:
             emb.color = fmt.RED if mx >= 60 else fmt.YELLOW
         _p = bot.state.get("prov_prev_mat_temp")
@@ -86,6 +109,11 @@ async def emb_materiel(bot, h=None):
         pending["prov_prev_mat_temp"] = mx
     else:
         muettes.append("températures")
+    cpus = await inf.cpu_package_temps()
+    if cpus:
+        emb.add_field(name="🧠 Processeurs (°C)", value=_cpu_field(cpus), inline=False)
+    else:
+        muettes.append("températures CPU")
     ctrl, summ = await inf.raid()
     if summ:
         disks = await inf.raid_disks()

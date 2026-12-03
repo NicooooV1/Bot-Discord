@@ -356,6 +356,18 @@ from(bucket:"{self._b}")
     async def hwmon_temps(self):
         return await self.gauge_table("node_hwmon_temp_celsius")
 
+    async def cpu_package_temps(self):
+        """[(paquet, actuelle, moyenne 24 h)] par socket, depuis coretemp.
+
+        L'IPMI du R820 nomme ses 4 sondes CPU « Temp » : dans Influx elles s'écrasent en
+        UNE série. coretemp `temp1` = température du paquet, une puce par socket."""
+        base = (f'from(bucket:"{self._b}") |> range(start:%s) |> filter(fn:(r)=> '
+                'r._measurement=="node_hwmon_temp_celsius" and r._field=="gauge" '
+                'and r.sensor=="temp1" and r.chip=~/^platform_coretemp_[0-9]+$/)')
+        last = {r["chip"]: r["_value"] for r in await self.aq(base % "-10m" + " |> last()")}
+        mean = {r["chip"]: r["_value"] for r in await self.aq(base % "-24h" + " |> mean()")}
+        return sorted((int(c.rsplit("_", 1)[1]), v, mean.get(c)) for c, v in last.items())
+
     # Les séries smartmon ne portent NI `name` NI `device` : le tag `disk` vaut
     # « /dev/bus/0 » pour TOUS les disques (accès megaraid) et seul `type`
     # (« megaraid,0 » … « megaraid,15 ») les distingue. Sans ce label_keys, gauge_table
