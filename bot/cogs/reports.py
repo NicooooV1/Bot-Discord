@@ -16,6 +16,12 @@ from discord.ext import commands, tasks
 
 from ..core import format as fmt
 from ..core import render
+from .graphs import _scale
+
+# valeurs « 100 % » des graphes matériel du rapport
+TEMP_REF = {"CPU": 90, "Inlet Temp": 47, "Exhaust Temp": 75}
+FAN_REF = 11880
+POWER_REF = 2520
 
 log = logging.getLogger("discord-bot.reports")
 
@@ -201,12 +207,16 @@ class Reports(commands.Cog):
         except Exception:
             log.exception("rapport: séries matériel indisponibles")
             return []
-        fans = {"Moyenne ventilos": s for s in fans.values()}
-        power = {"Consommation": s for s in power.values()}
+        # % d'une valeur absolue (Nico 04/12) : seuils critiques iDRAC pour les températures,
+        # 11 880 tr/min = max relevé (17/11), 2520 W = capacité d'alimentation iDRAC
+        temps = {f"{k} (/{r}°C)": _scale(s, 100 / r) for k, s in temps.items()
+                 if (r := TEMP_REF.get("CPU" if k.startswith("CPU") else k))}
+        fans = {f"Moyenne ventilos (/{FAN_REF} tr/min)": _scale(s, 100 / FAN_REF) for s in fans.values()}
+        power = {f"Consommation (/{POWER_REF} W)": _scale(s, 100 / POWER_REF) for s in power.values()}
         return await asyncio.gather(
-            asyncio.to_thread(render.timeseries, "Températures (24h)", "°C", temps, "temps.png"),
-            asyncio.to_thread(render.timeseries, "Ventilation moyenne (24h)", "tr/min", fans, "fans.png"),
-            asyncio.to_thread(render.timeseries, "Consommation (24h)", "W", power, "power.png"))
+            asyncio.to_thread(render.timeseries, "Températures (24h)", "%", temps, "temps.png", True),
+            asyncio.to_thread(render.timeseries, "Ventilation moyenne (24h)", "%", fans, "fans.png", True),
+            asyncio.to_thread(render.timeseries, "Consommation (24h)", "%", power, "power.png", True))
 
     async def _post(self, title):
         """Retourne True uniquement si le rapport a réellement été envoyé
