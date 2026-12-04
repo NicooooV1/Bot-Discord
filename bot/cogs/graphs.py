@@ -48,34 +48,31 @@ FAN_REF = 11880
 POWER_REF = 1100
 
 
-async def hw_files(bot, rng="24h"):
-    """Températures, ventilation moyenne et consommation du R820 en % : 3 PNG (rapport
-    quotidien + /graph CPU de l'hôte). [] si Influx ne répond pas."""
+async def hw_series(bot, rng="24h"):
+    """Températures, ventilation moyenne et consommation du R820, en % d'une valeur
+    absolue, prêtes à fusionner dans UN graphe (rapport + /graph CPU). {} si Influx muet."""
     inf = bot.influx
     try:
         # coretemp = 1 série par CPU ; la série IPMI « Temp » écrase les 4 CPU en une
         core = await inf.gauge_series(
             "node_hwmon_temp_celsius", rng, key="chip",
             where='and r.sensor=="temp1" and r.chip=~/^platform_coretemp_[0-9]+$/')
-        temps = {f"CPU{int(k.rsplit('_', 1)[1]) + 1}": v for k, v in sorted(core.items())}
-        temps |= {k: v for k, v in (await inf.gauge_series(
-            "node_ipmi_temperature_celsius", rng)).items() if k != "Temp"}
+        temps = {f"Temp CPU{int(k.rsplit('_', 1)[1]) + 1}": v for k, v in sorted(core.items())}
+        ipmi = await inf.gauge_series("node_ipmi_temperature_celsius", rng)
         fans = await inf.gauge_series("node_ipmi_speed_rpm", rng, mean_all=True)
         power = await inf.gauge_series("node_ipmi_power_watts", rng)
     except Exception:
         log.exception("graphes matériel : séries indisponibles")
-        return []
-    temps = {f"{k} (/{r}°C)": _scale(s, 100 / r) for k, s in temps.items()
-             if (r := TEMP_REF.get("CPU" if k.startswith("CPU") else k))}
-    fans = {f"Moyenne ventilos (/{FAN_REF} tr/min)": _scale(s, 100 / FAN_REF) for s in fans.values()}
-    power = {f"Consommation (/{POWER_REF} W)": _scale(s, 100 / POWER_REF) for s in power.values()}
-    tz = bot.cfg.tz
-    files = await asyncio.gather(*(
-        asyncio.to_thread(render.timeseries, f"{t} ({rng})", "%", to_local(s, tz), fn, True)
-        for t, s, fn in (("Températures", temps, "temps.png"),
-                         ("Ventilation moyenne", fans, "fans.png"),
-                         ("Consommation", power, "power.png"))))
-    return [f for f in files if f]
+        return {}
+    out = {f"{k} (/{TEMP_REF['CPU']}°C)": _scale(s, 100 / TEMP_REF["CPU"]) for k, s in temps.items()}
+    for name, label in (("Inlet Temp", "Air entrant"), ("Exhaust Temp", "Air sortant")):
+        if name in ipmi:
+            out[f"{label} (/{TEMP_REF[name]}°C)"] = _scale(ipmi[name], 100 / TEMP_REF[name])
+    for s in fans.values():
+        out[f"Ventilos moy. (/{FAN_REF} tr/min)"] = _scale(s, 100 / FAN_REF)
+    for s in power.values():
+        out[f"Conso (/{POWER_REF} W)"] = _scale(s, 100 / POWER_REF)
+    return out
 
 
 _TZ = {}
@@ -253,9 +250,13 @@ class Graphs(commands.Cog):
         title = f"{metric.name} — {tgt} ({rng})"
         ylabel, pct, series = "%", True, {}
 
-        if m == "cpu":
-            series["CPU"] = (await bot.influx.host_cpu_series(rng) if is_host
-                             else _scale(await bot.influx.ct_series(tgt, "cpu", rng), 100))
+        if m == "cpu" and is_host:
+            # tout d'un coup, en % sur le même axe (Nico 04/12)
+            title = f"CPU & matériel — {tgt} ({rng})"
+            series = {"Utilisation CPU": await bot.influx.host_cpu_series(rng),
+                      **await hw_series(bot, rng)}
+        elif m == "cpu":
+            series["CPU"] = _scale(await bot.influx.ct_series(tgt, "cpu", rng), 100)
         elif m == "ram":
             series["RAM"] = (await bot.influx.host_mem_series(rng) if is_host
                              else await bot.influx.ct_pct_series(tgt, "mem", "maxmem", rng))
@@ -278,9 +279,7 @@ class Graphs(commands.Cog):
             return
         emb = discord.Embed(title=title, color=fmt.BLURPLE)
         emb.set_image(url="attachment://graph.png")
-        # CPU de l'hôte = tout d'un coup : utilisation + températures, ventilos, conso (Nico 04/12)
-        extra = await hw_files(bot, rng) if (m == "cpu" and is_host) else []
-        await itx.followup.send(embed=emb, files=[file, *extra])
+        await itx.followup.send(embed=emb, file=file)
 
     # -------------------------------------------------- bouton 📈 des salons
 

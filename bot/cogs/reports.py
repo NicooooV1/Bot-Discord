@@ -16,7 +16,7 @@ from discord.ext import commands, tasks
 
 from ..core import format as fmt
 from ..core import render
-from .graphs import hw_files, to_local
+from .graphs import hw_series, to_local
 
 log = logging.getLogger("discord-bot.reports")
 
@@ -180,12 +180,12 @@ class Reports(commands.Cog):
             emb.add_field(name="🛡️ Anti-flood (24h)",
                           value=_flood_lines(rows)[:1024], inline=False)
 
-        file = await asyncio.to_thread(render.timeseries, "Hôte CPU/RAM (24h)", "%",
-                                       to_local({"CPU%": cpu, "RAM%": mem}, bot.cfg.tz),
-                                       "report.png", True)
+        series = {"Utilisation CPU": cpu, "RAM": mem, **await hw_series(bot, "24h")}
+        file = await asyncio.to_thread(render.timeseries, "Hôte CPU, RAM & matériel (24h)", "%",
+                                       to_local(series, bot.cfg.tz), "report.png", True)
         if file:
             emb.set_image(url="attachment://report.png")
-        return emb, [f for f in [file, *await hw_files(self.bot, "24h")] if f]
+        return emb, [file] if file else []
 
     async def _post(self, title):
         """Retourne True uniquement si le rapport a réellement été envoyé

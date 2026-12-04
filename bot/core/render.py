@@ -17,11 +17,12 @@ import discord  # noqa: E402
 BG = "#2b2d31"
 FG = "#dbdee1"
 GRID = "#404249"
-SERIES = ["#5865F2", "#57F287", "#FEE75C", "#EB459E", "#ED4245", "#00A8FC"]
+SERIES = ["#5865F2", "#57F287", "#FEE75C", "#EB459E", "#ED4245", "#00A8FC",
+          "#F0B232", "#B47CFF", "#1ABC9C", "#FFFFFF"]
 
 
-def _new_fig(title, ylabel):
-    fig = Figure(figsize=(8, 3.2), dpi=130)
+def _new_fig(title, ylabel, size=(8, 3.2)):
+    fig = Figure(figsize=size, dpi=130)
     ax = fig.subplots()
     fig.patch.set_facecolor(BG)
     ax.set_facecolor(BG)
@@ -54,21 +55,44 @@ def timeseries(title, ylabel, series, filename="graph.png", pct=False):
             clean[label] = ([t for t, _ in pts], [v for _, v in pts])
     if not clean:
         return None
-    fig, ax = _new_fig(title, ylabel)
+    many = len(clean) > 4          # graphe « tout d'un coup » : lisible sans aplats superposés
+    fig, ax = _new_fig(title, ylabel, (9, 5) if many else (8, 3.2))
     multi = len(clean) > 1
     for i, (label, (ts, vals)) in enumerate(clean.items()):
         c = SERIES[i % len(SERIES)]
-        ax.plot(ts, vals, color=c, linewidth=1.6, label=label)
-        ax.fill_between(ts, vals, color=c, alpha=0.12)
+        ts, vals = _cut_gaps(ts, vals)
+        ax.plot(ts, vals, color=c, linewidth=1.4 if many else 1.6, label=label)
+        if not many:
+            ax.fill_between(ts, vals, color=c, alpha=0.12)
     if pct:
         ax.set_ylim(0, 100)
     span = max(max(ts) - min(ts) for ts, _ in clean.values())
     # au-delà de 2 jours, « %H:%M » ne montrait que des « 00:00 » (7d/30d)
     ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m" if span.days >= 2 else "%H:%M"))
     fig.autofmt_xdate(rotation=0, ha="center")
-    if multi:
+    if many:
+        ax.legend(facecolor=BG, edgecolor=GRID, labelcolor=FG, fontsize=7.5, ncol=3,
+                  loc="upper center", bbox_to_anchor=(0.5, -0.1))
+    elif multi:
         ax.legend(facecolor=BG, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="upper left")
     return _file(fig, filename)
+
+
+def _cut_gaps(ts, vals):
+    """NaN dans les trous de collecte (serveur éteint la nuit) : matplotlib coupe la ligne
+    au lieu de tracer une droite trompeuse entre deux jours."""
+    if len(ts) < 3:
+        return ts, vals
+    steps = sorted(b - a for a, b in zip(ts, ts[1:]))
+    limit = steps[len(steps) // 2] * 3
+    out_t, out_v = [ts[0]], [vals[0]]
+    for a, b, v in zip(ts, ts[1:], vals[1:]):
+        if b - a > limit:
+            out_t.append(a + (b - a) / 2)
+            out_v.append(float("nan"))
+        out_t.append(b)
+        out_v.append(v)
+    return out_t, out_v
 
 
 def barchart(title, ylabel, labels, values, warn=None, crit=None, filename="bar.png"):
