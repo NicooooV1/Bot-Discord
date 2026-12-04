@@ -41,6 +41,43 @@ def _scale(series, factor):
     return ts, [(v * factor) if v is not None else None for v in vals]
 
 
+# valeurs « 100 % » des graphes matériel (Nico 04/12) : seuils critiques iDRAC pour les
+# températures, 11 880 tr/min = max relevé (17/11), 1100 W = une PSU (redondance 1+1)
+TEMP_REF = {"CPU": 90, "Inlet Temp": 47, "Exhaust Temp": 75}
+FAN_REF = 11880
+POWER_REF = 1100
+
+
+async def hw_files(bot, rng="24h"):
+    """Températures, ventilation moyenne et consommation du R820 en % : 3 PNG (rapport
+    quotidien + /graph CPU de l'hôte). [] si Influx ne répond pas."""
+    inf = bot.influx
+    try:
+        # coretemp = 1 série par CPU ; la série IPMI « Temp » écrase les 4 CPU en une
+        core = await inf.gauge_series(
+            "node_hwmon_temp_celsius", rng, key="chip",
+            where='and r.sensor=="temp1" and r.chip=~/^platform_coretemp_[0-9]+$/')
+        temps = {f"CPU{int(k.rsplit('_', 1)[1]) + 1}": v for k, v in sorted(core.items())}
+        temps |= {k: v for k, v in (await inf.gauge_series(
+            "node_ipmi_temperature_celsius", rng)).items() if k != "Temp"}
+        fans = await inf.gauge_series("node_ipmi_speed_rpm", rng, mean_all=True)
+        power = await inf.gauge_series("node_ipmi_power_watts", rng)
+    except Exception:
+        log.exception("graphes matériel : séries indisponibles")
+        return []
+    temps = {f"{k} (/{r}°C)": _scale(s, 100 / r) for k, s in temps.items()
+             if (r := TEMP_REF.get("CPU" if k.startswith("CPU") else k))}
+    fans = {f"Moyenne ventilos (/{FAN_REF} tr/min)": _scale(s, 100 / FAN_REF) for s in fans.values()}
+    power = {f"Consommation (/{POWER_REF} W)": _scale(s, 100 / POWER_REF) for s in power.values()}
+    tz = bot.cfg.tz
+    files = await asyncio.gather(*(
+        asyncio.to_thread(render.timeseries, f"{t} ({rng})", "%", to_local(s, tz), fn, True)
+        for t, s, fn in (("Températures", temps, "temps.png"),
+                         ("Ventilation moyenne", fans, "fans.png"),
+                         ("Consommation", power, "power.png"))))
+    return [f for f in files if f]
+
+
 _TZ = {}
 
 
@@ -241,7 +278,9 @@ class Graphs(commands.Cog):
             return
         emb = discord.Embed(title=title, color=fmt.BLURPLE)
         emb.set_image(url="attachment://graph.png")
-        await itx.followup.send(embed=emb, file=file)
+        # CPU de l'hôte = tout d'un coup : utilisation + températures, ventilos, conso (Nico 04/12)
+        extra = await hw_files(bot, rng) if (m == "cpu" and is_host) else []
+        await itx.followup.send(embed=emb, files=[file, *extra])
 
     # -------------------------------------------------- bouton 📈 des salons
 

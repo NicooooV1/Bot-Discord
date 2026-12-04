@@ -62,7 +62,9 @@ def timeseries(title, ylabel, series, filename="graph.png", pct=False):
         ax.fill_between(ts, vals, color=c, alpha=0.12)
     if pct:
         ax.set_ylim(0, 100)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    span = max(max(ts) - min(ts) for ts, _ in clean.values())
+    # au-delà de 2 jours, « %H:%M » ne montrait que des « 00:00 » (7d/30d)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d/%m" if span.days >= 2 else "%H:%M"))
     fig.autofmt_xdate(rotation=0, ha="center")
     if multi:
         ax.legend(facecolor=BG, edgecolor=GRID, labelcolor=FG, fontsize=8, loc="upper left")

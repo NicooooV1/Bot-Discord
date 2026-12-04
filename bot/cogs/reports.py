@@ -16,12 +16,7 @@ from discord.ext import commands, tasks
 
 from ..core import format as fmt
 from ..core import render
-from .graphs import _scale
-
-# valeurs « 100 % » des graphes matériel du rapport
-TEMP_REF = {"CPU": 90, "Inlet Temp": 47, "Exhaust Temp": 75}
-FAN_REF = 11880
-POWER_REF = 1100  # 1 seule PSU (redondance 1+1), pas les 2520 W cumulés de l iDRAC
+from .graphs import hw_files, to_local
 
 log = logging.getLogger("discord-bot.reports")
 
@@ -186,37 +181,11 @@ class Reports(commands.Cog):
                           value=_flood_lines(rows)[:1024], inline=False)
 
         file = await asyncio.to_thread(render.timeseries, "Hôte CPU/RAM (24h)", "%",
-                                       {"CPU%": cpu, "RAM%": mem}, "report.png", True)
+                                       to_local({"CPU%": cpu, "RAM%": mem}, bot.cfg.tz),
+                                       "report.png", True)
         if file:
             emb.set_image(url="attachment://report.png")
-        return emb, [f for f in [file, *await self._hw_graphs()] if f]
-
-    async def _hw_graphs(self):
-        """Températures, ventilation moyenne et consommation sur 24 h (demande Nico 04/12)."""
-        inf = self.bot.influx
-        try:
-            # coretemp = 1 série par CPU ; la série IPMI « Temp » écrase les 4 CPU en une
-            core = await inf.gauge_series(
-                "node_hwmon_temp_celsius", key="chip",
-                where='and r.sensor=="temp1" and r.chip=~/^platform_coretemp_[0-9]+$/')
-            temps = {f"CPU{int(k.rsplit('_', 1)[1]) + 1}": v for k, v in sorted(core.items())}
-            temps |= {k: v for k, v in (await inf.gauge_series(
-                "node_ipmi_temperature_celsius")).items() if k != "Temp"}
-            fans = await inf.gauge_series("node_ipmi_speed_rpm", mean_all=True)
-            power = await inf.gauge_series("node_ipmi_power_watts")
-        except Exception:
-            log.exception("rapport: séries matériel indisponibles")
-            return []
-        # % d'une valeur absolue (Nico 04/12) : seuils critiques iDRAC pour les températures,
-        # 11 880 tr/min = max relevé (17/11), 1100 W = une PSU (redondance)
-        temps = {f"{k} (/{r}°C)": _scale(s, 100 / r) for k, s in temps.items()
-                 if (r := TEMP_REF.get("CPU" if k.startswith("CPU") else k))}
-        fans = {f"Moyenne ventilos (/{FAN_REF} tr/min)": _scale(s, 100 / FAN_REF) for s in fans.values()}
-        power = {f"Consommation (/{POWER_REF} W)": _scale(s, 100 / POWER_REF) for s in power.values()}
-        return await asyncio.gather(
-            asyncio.to_thread(render.timeseries, "Températures (24h)", "%", temps, "temps.png", True),
-            asyncio.to_thread(render.timeseries, "Ventilation moyenne (24h)", "%", fans, "fans.png", True),
-            asyncio.to_thread(render.timeseries, "Consommation (24h)", "%", power, "power.png", True))
+        return emb, [f for f in [file, *await hw_files(self.bot, "24h")] if f]
 
     async def _post(self, title):
         """Retourne True uniquement si le rapport a réellement été envoyé
