@@ -21,7 +21,7 @@ from .graphs import _scale
 # valeurs « 100 % » des graphes matériel du rapport
 TEMP_REF = {"CPU": 90, "Inlet Temp": 47, "Exhaust Temp": 75}
 FAN_REF = 11880
-POWER_REF = 2520
+POWER_REF = 1100  # 1 seule PSU (redondance 1+1), pas les 2520 W cumulés de l iDRAC
 
 log = logging.getLogger("discord-bot.reports")
 
@@ -208,7 +208,7 @@ class Reports(commands.Cog):
             log.exception("rapport: séries matériel indisponibles")
             return []
         # % d'une valeur absolue (Nico 04/12) : seuils critiques iDRAC pour les températures,
-        # 11 880 tr/min = max relevé (17/11), 2520 W = capacité d'alimentation iDRAC
+        # 11 880 tr/min = max relevé (17/11), 1100 W = une PSU (redondance)
         temps = {f"{k} (/{r}°C)": _scale(s, 100 / r) for k, s in temps.items()
                  if (r := TEMP_REF.get("CPU" if k.startswith("CPU") else k))}
         fans = {f"Moyenne ventilos (/{FAN_REF} tr/min)": _scale(s, 100 / FAN_REF) for s in fans.values()}
