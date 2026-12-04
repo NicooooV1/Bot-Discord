@@ -365,6 +365,22 @@ from(bucket:"{self._b}")
     async def ipmi_power(self):
         return await self.gauge_table("node_ipmi_power_watts")
 
+    async def gauge_series(self, measurement, rng="24h", key="sensor", where="", mean_all=False):
+        """{sonde: (times, values)} d'une mesure node-exporter ; mean_all = moyenne de
+        toutes les sondes en une seule série. `where` = constante du code, jamais saisie."""
+        rng = self._rng(rng)
+        group = '|> group() |> sort(columns:["_time"]) ' if mean_all else ""
+        rows = await self.aq(
+            f'from(bucket:"{self._b}") |> range(start:-{rng}) '
+            f'|> filter(fn:(r)=> r._measurement=="{measurement}" and r._field=="gauge" {where}) '
+            f'{group}|> aggregateWindow(every:{self._agg(rng)}, fn:mean, createEmpty:false)')
+        out = {}
+        for r in rows:
+            ts, vs = out.setdefault(r.get(key) or measurement, ([], []))
+            ts.append(r.get("_time"))
+            vs.append(r.get("_value"))
+        return out
+
     async def hwmon_temps(self):
         return await self.gauge_table("node_hwmon_temp_celsius")
 

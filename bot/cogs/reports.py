@@ -183,7 +183,30 @@ class Reports(commands.Cog):
                                        {"CPU%": cpu, "RAM%": mem}, "report.png", True)
         if file:
             emb.set_image(url="attachment://report.png")
-        return emb, file
+        return emb, [f for f in [file, *await self._hw_graphs()] if f]
+
+    async def _hw_graphs(self):
+        """Températures, ventilation moyenne et consommation sur 24 h (demande Nico 04/12)."""
+        inf = self.bot.influx
+        try:
+            # coretemp = 1 série par CPU ; la série IPMI « Temp » écrase les 4 CPU en une
+            core = await inf.gauge_series(
+                "node_hwmon_temp_celsius", key="chip",
+                where='and r.sensor=="temp1" and r.chip=~/^platform_coretemp_[0-9]+$/')
+            temps = {f"CPU{int(k.rsplit('_', 1)[1]) + 1}": v for k, v in sorted(core.items())}
+            temps |= {k: v for k, v in (await inf.gauge_series(
+                "node_ipmi_temperature_celsius")).items() if k != "Temp"}
+            fans = await inf.gauge_series("node_ipmi_speed_rpm", mean_all=True)
+            power = await inf.gauge_series("node_ipmi_power_watts")
+        except Exception:
+            log.exception("rapport: séries matériel indisponibles")
+            return []
+        fans = {"Moyenne ventilos": s for s in fans.values()}
+        power = {"Consommation": s for s in power.values()}
+        return await asyncio.gather(
+            asyncio.to_thread(render.timeseries, "Températures (24h)", "°C", temps, "temps.png"),
+            asyncio.to_thread(render.timeseries, "Ventilation moyenne (24h)", "tr/min", fans, "fans.png"),
+            asyncio.to_thread(render.timeseries, "Consommation (24h)", "W", power, "power.png"))
 
     async def _post(self, title):
         """Retourne True uniquement si le rapport a réellement été envoyé
@@ -202,12 +225,9 @@ class Reports(commands.Cog):
                 log.warning("rapport « %s » non publié : salon %s introuvable",
                             title, cid, exc_info=True)
                 return False
-        emb, file = await self.build_report(title)
+        emb, files = await self.build_report(title)
         try:
-            if file:
-                await ch.send(embed=emb, file=file)
-            else:
-                await ch.send(embed=emb)
+            await ch.send(embed=emb, files=files or [])
             return True
         except discord.HTTPException:
             log.exception("failed posting report")
