@@ -98,9 +98,14 @@ async def emb_materiel(bot, h=None):
     if temps:
         hot, mx = max(temps, key=lambda x: x[1])   # = CPU le plus chaud (ipmi_temps → coretemp)
         # CPU1…n déjà dans le champ Processeurs (« Temp » IPMI = ancienne série écrasée).
-        emb.add_field(name="Températures (°C)",
-                      value="\n".join(f"{n}: {v:.0f}" for n, v in temps[:12]
-                                       if n != "Temp" and not n.startswith("CPU"))[:1024] or "—")
+        # Air d'entrée / de sortie (IPMI) + moyenne instantanée des CPU (coretemp).
+        noms = {"Inlet Temp": "Entrée (air)", "Exhaust Temp": "Sortie (air)"}
+        lignes = [f"{noms.get(n, n)} : **{v:.0f}**" for n, v in temps[:12]
+                  if n != "Temp" and not n.startswith("CPU")]
+        cpu_now = [v for n, v in temps if n.startswith("CPU")]
+        if cpu_now:
+            lignes.append(f"CPU moyenne : **{sum(cpu_now) / len(cpu_now):.1f}**")
+        emb.add_field(name="🌡️ Températures (°C)", value="\n".join(lignes)[:1024] or "—")
         if mx >= 40:
             emb.color = fmt.RED if mx >= 60 else fmt.YELLOW
         _p = bot.state.get("prov_prev_mat_temp")
