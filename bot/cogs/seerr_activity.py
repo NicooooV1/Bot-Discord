@@ -18,6 +18,8 @@ en direct après provisioning, exactement comme JellyfinActivity."""
 import logging
 
 import discord
+
+from ..core.format import heure_locale
 from discord.ext import commands, tasks
 
 from ..core.http import client_for, load_service_apis
@@ -148,7 +150,7 @@ class SeerrActivity(commands.Cog):
             avant = self._statuts.get(str(rid))
             if rid > self._last_id:
                 user, kind, titre, annee, saisons = await self._decrire(r)
-                when = (r.get("createdAt") or "")[:19].replace("T", " ")
+                when = heure_locale(r.get("createdAt"))
                 lignes.append(_fmt_request(when, user, kind, titre, annee, saisons,
                                            auto=statut == REQ_APPROVED))
                 maxi = max(maxi, rid)

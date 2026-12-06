@@ -470,3 +470,15 @@ class TestSeparationServeurs(unittest.TestCase):
                 src = fh.read()
             self.assertNotIn('get_cog("Avy")', src.split("async def _post_avy")[0]
                              if f.endswith("reports.py") else src, f)
+
+
+class TestHeureLocale(unittest.TestCase):
+    """Les API (Jellyfin/Seerr) datent en UTC ; Discord doit afficher l heure de Paris (Nico 06/12)."""
+
+    def test_utc_vers_paris(self):
+        from bot.core.format import heure_locale
+        self.assertEqual(heure_locale("2026-12-06T10:21:16.5421146Z"), "2026-12-06 11:21:16")   # hiver +1
+        self.assertEqual(heure_locale("2026-07-01T10:00:00"), "2026-07-01 12:00:00")           # été +2, sans fuseau = UTC
+        self.assertEqual(heure_locale("2026-12-06T10:21:00+00:00", secondes=False), "2026-12-06 11:21")
+        self.assertEqual(heure_locale("n/a"), "n/a")
+        self.assertEqual(heure_locale(None), "")

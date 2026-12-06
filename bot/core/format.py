@@ -9,6 +9,20 @@ GREY = 0x4F545C
 ORANGE = 0xE67E22
 
 
+def heure_locale(iso, tz="Europe/Paris", secondes=True):
+    """Date ISO d'une API (UTC, « Z » ou sans fuseau) -> « AAAA-MM-JJ HH:MM[:SS] » heure de Paris.
+    Chaîne illisible : rendue telle quelle plutôt que de casser la ligne."""
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+    try:
+        d = datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return (iso or "")[:19 if secondes else 16].replace("T", " ")
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)   # Jellyfin/Seerr donnent de l'UTC
+    return d.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%d %H:%M:%S" if secondes else "%Y-%m-%d %H:%M")
+
+
 def humanize_bytes(n):
     try:
         n = float(n)

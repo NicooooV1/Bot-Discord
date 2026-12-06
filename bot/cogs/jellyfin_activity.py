@@ -15,6 +15,8 @@ import re
 from datetime import datetime, timezone
 
 import discord
+
+from ..core.format import heure_locale
 from discord.ext import commands, tasks
 
 from ..core.http import ApiClient
@@ -199,7 +201,7 @@ class JellyfinActivity(commands.Cog):
                          timeout=8, label="jellyfin activity")
 
     def _format(self, entry, extra=None):
-        when = (entry.get("Date") or "")[:19].replace("T", " ")
+        when = heure_locale(entry.get("Date"), self.cfg.tz)
         who = entry.get("Name") or "?"
         overview = entry.get("ShortOverview") or entry.get("Overview") or ""
         line = f"{_emoji_for(entry)} `{when}` {who}"

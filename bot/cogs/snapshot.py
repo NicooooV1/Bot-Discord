@@ -54,6 +54,8 @@ import os
 import re
 
 import discord
+
+from ..core.format import heure_locale
 from discord import app_commands
 from discord.ext import commands, tasks
 
@@ -619,7 +621,7 @@ class Snapshot(commands.Cog):
 
     @staticmethod
     def _entry_line(e):
-        d = e.get("date", "")[:16].replace("T", " ")
+        d = heure_locale(e.get("date", ""), secondes=False)
         who = "auto" if e.get("auto") else f"<@{e.get('author')}>"
         lab = f" « {e['label']} »" if e.get("label") else ""
         return (f"`{e['id']}`{lab} — {d} · {who} · {e.get('roles', 0)} rôles, "
