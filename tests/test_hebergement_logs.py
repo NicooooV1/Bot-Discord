@@ -34,3 +34,16 @@ class TestHebergementLogs(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestVpsErreurs(unittest.TestCase):
+    def test_parse_et_rendu(self):
+        self.assertEqual(hl.parse_vps_report(""), (None, []))
+        self.assertEqual(hl.parse_vps_report("pas d en-tete\nx"), (None, []))
+        run, lines = hl.parse_vps_report("run=17 boot=abc\n2026-12-07T10:00:00+00:00 h x[1]: boom\n\nservice en echec : a.service\n")
+        self.assertEqual((run, len(lines)), ("17", 2))
+        out = hl.render_vps(4467, "vps-alex", ["l"] * 30)
+        self.assertIn("30 erreur(s)", out)
+        self.assertIn("+5 autres", out)
+        self.assertEqual(out.count("• "), 25)

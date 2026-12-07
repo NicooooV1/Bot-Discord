@@ -956,6 +956,11 @@ class Pve:
             return self._avy_read(self._avy.guest_status, int(vmid) - AVY_OFFSET, "qemu")
         return self._ro.nodes(self.node).qemu(vmid).status.current.get()
 
+    def agent_file_read(self, vmid, path):
+        """Contenu d'UN fichier d'une VM du R820 via l'agent QEMU (VM.GuestAgent.FileRead, rôle
+        BotVpsErreurs limité au pool vps). Lève si agent absent/VM éteinte."""
+        return (self._ro.nodes(self.node).qemu(vmid).agent("file-read").get(file=path) or {}).get("content", "")
+
     def guest_status(self, vmid, gtype):
         """Statut selon le type d'invité : 'qemu' -> vm_status, sinon ct_status (lxc)."""
         return self.vm_status(vmid) if gtype == "qemu" else self.ct_status(vmid)

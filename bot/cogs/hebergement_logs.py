@@ -8,11 +8,16 @@ Sources (Loki, lecture seule) :
   • {job="caddy"} | json | redirection="vps" : requêtes servies par ces redirections (champ posé par
     `log_append redirection vps` dans les blocs générés) -> réponses ≥ 400 publiées une par une
     (plafond par cycle), et un bilan horaire du trafic par site.
+Erreurs des VPS clients (07/12, demande Nico « ses erreurs doivent être enregistrées sur Discord ») : chaque
+VPS (VMID 4000-4999, pool vps) écrit toutes les 10 min ses NOUVELLES erreurs système dans
+/var/log/nicov1-erreurs.log (timer nicov1-erreurs posé par le vendor-data cloud-init) ; le bot lit CE fichier
+via l'agent QEMU (droit VM.GuestAgent.FileRead seul) et publie les relevés non vides, une fois par `run=`.
 Le site en panne (sonde Telegraf -> Influx -> alerte Grafana « Service public down ») part déjà dans #alertes
 par grafana_alerts : ce cog n'alerte pas.
 Mêmes garde-fous que dolibarr_logs : curseurs persistés, avancés seulement après envoi réussi, premier
 démarrage calé sur le présent, texte de journal neutralisé (backticks, mentions, longueur).
 """
+import asyncio
 import json
 import logging
 import time
@@ -30,6 +35,9 @@ Q_HTTP = '{job="caddy"} | json | redirection="vps"'
 FETCH_LIMIT = 1000
 MAX_ERRORS_PER_CYCLE = 20
 DIGEST_EVERY = 3600
+VPS_RANGE = range(4000, 5000)
+VPS_FILE = "/var/log/nicov1-erreurs.log"
+VPS_MAX_LINES = 25
 LEVEL_ICON = {"err": "🔴", "crit": "🔴", "warning": "🟠"}
 
 
@@ -65,6 +73,23 @@ def digest(counts):
     return "\n".join(lines)
 
 
+def parse_vps_report(text):
+    """Contenu de nicov1-erreurs.log -> (run, [lignes]) ; (None, []) si en-tête absent/illisible."""
+    lines = (text or "").splitlines()
+    if not lines or not lines[0].startswith("run="):
+        return None, []
+    run = lines[0].split()[0][4:]
+    return (run or None), [l for l in lines[1:] if l.strip()]
+
+
+def render_vps(vmid, name, lines):
+    head = f"🖥️ VPS {vmid} `{_safe(name or '?', 40)}` · {len(lines)} erreur(s) système"
+    shown = [f"• {_safe(l, 220)}" for l in lines[:VPS_MAX_LINES]]
+    if len(lines) > VPS_MAX_LINES:
+        shown.append(f"⤷ +{len(lines) - VPS_MAX_LINES} autres (journalctl -p err dans le VPS)")
+    return "\n".join([head] + shown)
+
+
 class HebergementLogs(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -76,9 +101,11 @@ class HebergementLogs(commands.Cog):
     async def cog_load(self):
         if self.bot.loki.enabled:
             self.poll.start()
+        self.poll_vps.start()
 
     async def cog_unload(self):
         self.poll.cancel()
+        self.poll_vps.cancel()
 
     async def _fetch(self, key, logql):
         """Lignes depuis le curseur `key` ; [] au premier démarrage (curseur posé au présent), None si Loki KO."""
@@ -128,6 +155,42 @@ class HebergementLogs(commands.Cog):
 
     @poll.before_loop
     async def _before(self):
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(seconds=120)
+    async def poll_vps(self):
+        ch = self.bot.get_channel(self.channel_id) if self.channel_id else None
+        if ch is None:
+            return
+        try:
+            vms = await asyncio.to_thread(self.bot.pve.resources)
+        except Exception:
+            log.warning("hebergement_logs: liste des VPS illisible", exc_info=True)
+            return
+        seen = dict(self.bot.state.get("hebergement_vps_runs") or {})
+        for r in vms:
+            vmid = r.get("vmid")
+            if r.get("type") != "qemu" or r.get("status") != "running" or vmid not in VPS_RANGE:
+                continue
+            try:
+                text = await asyncio.to_thread(self.bot.pve.agent_file_read, vmid, VPS_FILE)
+            except Exception:
+                continue  # agent pas prêt, fichier absent (VPS d'avant le 07/12), RHEL qui bloque guest-file-*
+            run, lines = parse_vps_report(text)
+            if run is None or seen.get(str(vmid)) == run:
+                continue
+            if lines:
+                try:
+                    for msg in chunk([render_vps(vmid, r.get("name"), lines)]):
+                        await ch.send(msg[:2000], allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    log.warning("hebergement_logs: envoi VPS %s échoué — rejoué", vmid, exc_info=True)
+                    continue
+            seen[str(vmid)] = run
+            self.bot.state.set("hebergement_vps_runs", seen)
+
+    @poll_vps.before_loop
+    async def _before_vps(self):
         await self.bot.wait_until_ready()
 
 
