@@ -29,7 +29,7 @@ COGS = ["status", "graphs", "hardware", "storage", "backups", "sysinfo",
         "reports", "servarr", "medias", "requests", "youtube", "meta", "provision", "terminal",
         "heartbeat", "twofa", "docker", "gestion", "avy", "avy_metrics",
         "jellyfin_activity", "seerr_activity", "dist", "netrates", "transfert", "sso",
-        "dns", "dolibarr_logs", "pterodactyl_logs", "grafana_alerts", "vpn",
+        "dns", "dolibarr_logs", "pterodactyl_logs", "hebergement_logs", "grafana_alerts", "vpn",
         # 2026-08-30 : fonctionnalités « serveur Discord » reprises (en idée) du projet
         # Ultra Suite de Nico — journal d'événements, sondages, rappels, instantanés,
         # FAQ, modération légère. Voir chaque cog pour ce qu'il fait / ne fait pas.

@@ -486,6 +486,41 @@ class Provision(commands.Cog):
             cog.channel_id = ch.id
         return ch
 
+    async def _provision_hebergement_log_channel(self, guild):
+        """Salon #hebergement-logs dans « 🔒 Lock » : redirections VPS de la boutique (cog HebergementLogs,
+        Nico 2026-12-07) — propriétaire uniquement. Même mécanique que _provision_dolibarr_log_channel."""
+        if not self.cfg.loki_url:
+            return
+        ow = self._lock_fn(guild)
+        if ow is None:
+            log.warning("rôles M/O non résolus — #hebergement-logs NON provisionné ce cycle")
+            return
+        cat = await self._ensure_lock_category(guild)
+        cid = self.prov.get("hebergement_logs")
+        ch = guild.get_channel(cid) if cid else None
+        if not isinstance(ch, discord.TextChannel):
+            ch = discord.utils.get(cat.text_channels, name="hebergement-logs")
+        if not isinstance(ch, discord.TextChannel):
+            ch = await guild.create_text_channel(
+                name="hebergement-logs", category=cat, overwrites=ow,
+                topic="Hébergeur nicov1 : redirections <nom>.nicov1.fr -> VPS (ajouts/retraits, réponses HTTP ≥ 400, "
+                      "bilan horaire) — propriétaire uniquement. Site en panne → #alertes (Grafana).",
+                reason="auto-provision : journal de l hébergeur")
+            log.info("salon hebergement-logs créé: #%s", ch.name)
+        else:
+            ow = self._lock_want(guild, ch)
+            if ch.category_id != cat.id or (ow is not None and perms.ovw_drifted(ch, ow)):
+                try:
+                    await ch.edit(category=cat, overwrites=ow or ch.overwrites,
+                                  reason="salon hebergement-logs : Lock, propriétaire uniquement")
+                except discord.HTTPException:
+                    log.exception("rangement/permissions de hebergement-logs")
+        self.prov["hebergement_logs"] = ch.id
+        cog = self.bot.get_cog("HebergementLogs")
+        if cog is not None:
+            cog.channel_id = ch.id
+        return ch
+
     async def _provision_pterodactyl_log_channel(self, guild):
         """Salon #ptero-logs dans « 🔒 Lock » : journaux Pterodactyl (panel CT101 + Wings
         CT100) lus dans Loki par le cog PterodactylLogs — propriétaire uniquement (Nico
@@ -709,6 +744,7 @@ class Provision(commands.Cog):
                 await self._provision_jellyfin_log_channel(guild)
                 await self._provision_dolibarr_log_channel(guild)
                 await self._provision_pterodactyl_log_channel(guild)
+                await self._provision_hebergement_log_channel(guild)
                 # toute la catégorie Lock (salon nœud + salons persos) = Gestion+O R820
                 await self._enforce_perms(guild, lock_cat, self._lock_fn,
                                           server=getattr(self.cfg, 'node_server_key', None))
