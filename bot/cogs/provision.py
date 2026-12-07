@@ -67,6 +67,8 @@ CAT_SUPERVISION = "📊 Supervision R820"
 CAT_CONTAINERS = "📦 Conteneurs"      # utilisé seulement si aucune catégorie CT existante
 CAT_ARCHIVE = "🗄️ Archive"
 CAT_LOCK = "🔒 Lock R820"             # hyperviseur — visible Gestion+O R820 (+ propriétaire)
+# Hébergement nicov1 (Nico 2026-12-07) : tout ce que l'hébergeur crée/gère hors de « Gestion R820 », mêmes accès que Lock.
+HEB_GUESTS = {"pterodactyl-wings", "pterodactyl-panel", "vps-panel", "boutique"}  # + tout invité du pool PVE « vps » (VPS clients)
 
 # Salons du NAS Synology, promu SERVEUR à part entière (clé SYNO) le 2026-08-07 :
 # ses rôles G/M/O sont dans GESTION_SERVERS comme R820/AVY-*, et c'est leur seule
@@ -102,6 +104,7 @@ class Provision(commands.Cog):
         sk = getattr(bot.cfg, "server_key", "R820")
         self.CAT_SUPERVISION = f"📊 Supervision {sk}"
         self.CAT_LOCK = f"🔒 Lock {sk}"
+        self.CAT_HEB = f"Hébergement {sk}"
         self.CAT_CONTAINERS = f"Gestion {sk}"
         # cluster Aveyron supervisé par CE bot : TROIS serveurs distincts (un par nœud
         # nas/ms01/llm), chacun avec « 📊 Supervision AVY-X » + « Gestion AVY-X » et les
@@ -351,6 +354,13 @@ class Provision(commands.Cog):
                 log.exception("application des permissions de la catégorie Lock")
         return cat
 
+    async def _ensure_heb_category(self, guild):
+        """Catégorie « Hébergement R820 » (adoptée par son nom si elle existe) : accès de Lock dès la création."""
+        want = self._lock_fn(guild)
+        return await self._ensure_category(
+            guild, self.CAT_HEB, "hebergement",
+            overwrites=want if want is not None else perms.private_seed_overwrites(guild))
+
     async def _provision_node_channel(self, guild):
         """Salon du nœud PVE dans « 🔒 Lock » (dashboard live + console root)."""
         if not getattr(self.cfg, "node_channel_enabled", True):
@@ -495,7 +505,7 @@ class Provision(commands.Cog):
         if ow is None:
             log.warning("rôles M/O non résolus — #hebergement-logs NON provisionné ce cycle")
             return
-        cat = await self._ensure_lock_category(guild)
+        cat = await self._ensure_heb_category(guild)
         cid = self.prov.get("hebergement_logs")
         ch = guild.get_channel(cid) if cid else None
         if not isinstance(ch, discord.TextChannel):
@@ -532,7 +542,7 @@ class Provision(commands.Cog):
         if ow is None:
             log.warning("rôles M/O non résolus — #ptero-logs NON provisionné ce cycle")
             return
-        cat = await self._ensure_lock_category(guild)
+        cat = await self._ensure_heb_category(guild)
         name = "ptero-logs"
         cid = self.prov.get("pterodactyl_logs")
         ch = guild.get_channel(cid) if cid else None
@@ -748,6 +758,8 @@ class Provision(commands.Cog):
                 # toute la catégorie Lock (salon nœud + salons persos) = Gestion+O R820
                 await self._enforce_perms(guild, lock_cat, self._lock_fn,
                                           server=getattr(self.cfg, 'node_server_key', None))
+                await self._enforce_perms(guild, await self._ensure_heb_category(guild), self._lock_fn,
+                                          server=getattr(self.cfg, 'node_server_key', None))
             except Exception:
                 log.exception("provisioning du salon du nœud")
 
@@ -894,8 +906,12 @@ class Provision(commands.Cog):
             log.info("PVE indisponible — salons CT conservés tels quels, pas de réconciliation")
             return
         self._purge_ghosts(guests)
+        heb_names = getattr(self, "_heb_names", set())
+        heb_cat = await self._ensure_heb_category(guild) if heb_names else None
 
         def _gcat(name):
+            if name in heb_names:
+                return heb_cat
             key = guests[name][1]
             if key is not None:
                 # Serveur Aveyron dont la catégorie « Gestion <clé> » n'a PAS été
@@ -944,7 +960,11 @@ class Provision(commands.Cog):
         for n in self.prov["ct"]:
             if n in guests:
                 groups.setdefault(guests[n][1], []).append(n)
-        prim = sorted(groups.get(None, []), key=lambda n: guests[n][0])
+        prim = sorted((n for n in groups.get(None, []) if n not in heb_names), key=lambda n: guests[n][0])
+        hlst = sorted((n for n in groups.get(None, []) if n in heb_names), key=lambda n: guests[n][0])
+        if heb_cat is not None and hlst != self.prov.get("order_heb"):
+            if await self._apply_order(guild, hlst, heb_cat):
+                self.prov["order_heb"] = hlst
         if prim != self.prov.get("order"):
             # l'ordre n'est mémorisé QUE s'il a réellement été appliqué (2026-08-11) :
             # sinon un seul move() en échec figeait le tri pour de bon, la comparaison
@@ -958,7 +978,7 @@ class Provision(commands.Cog):
                     self.prov[f"order_{key}"] = lst
 
         # d) ménage : les salons des invités qui n'existent plus sont SUPPRIMÉS
-        await self._sweep_ghost_channels(guild, guests, cont_cat, avy_cats)
+        await self._sweep_ghost_channels(guild, guests, cont_cat, avy_cats, heb_cat)
 
     def _purge_ghosts(self, guests):
         """Retire de prov['ct'] les invités DISPARUS de PVE (supprimés ou renommés).
@@ -1010,7 +1030,7 @@ class Provision(commands.Cog):
         supprimé, quoi qu'il arrive côté PVE."""
         return cid in suivis or nom.startswith(fmt.STATUS_EMOJI)
 
-    async def _sweep_ghost_channels(self, guild, guests, cont_cat, avy_cats):
+    async def _sweep_ghost_channels(self, guild, guests, cont_cat, avy_cats, heb_cat=None):
         """SUPPRIME les salons dont la VM/le conteneur n'existe plus côté PVE.
 
         Demande explicite de Nico (2026-08-18) : « quand une VM disparaît, on la
@@ -1038,7 +1058,7 @@ class Provision(commands.Cog):
         suivis = set(self.prov["ct"].values()) | set(self.prov["archived"].values())
         compteurs = self.prov.setdefault("ghost_chan", {})
 
-        cibles = [(cont_cat, None)] + [(cat, key) for key, cat in (avy_cats or {}).items()]
+        cibles = [(cont_cat, None), (heb_cat, None)] + [(cat, key) for key, cat in (avy_cats or {}).items()]
         vus_ce_cycle = set()
         for cat, key in cibles:
             if cat is None or key not in vues:
@@ -1119,6 +1139,7 @@ class Provision(commands.Cog):
             return None
         pve = self.bot.pve
         d = {}
+        heb = set()
         for r in res:
             if not r.get("name") or r.get("vmid") is None:
                 continue
@@ -1127,9 +1148,9 @@ class Provision(commands.Cog):
             if r.get("template"):
                 continue
             # VPS des clients : Convoy les crée tous dans le pool PVE « vps » (son jeton n'a VM.Allocate que là).
-            # Pas de salon non plus (Nico 07/11 : « Vas-y pour 1 & 2 »).
-            if r.get("pool") == "vps":
-                continue
+            # 07/11 : pas de salon ; 07/12 (Nico) : salon dans « Hébergement R820 » (privé), jamais dans Gestion.
+            if r.get("pool") == "vps" or r["name"] in HEB_GUESTS:
+                heb.add(r["name"])
             key = None
             if pve.is_avy_name(r["name"]):
                 # -avy sans nœud résolu (réponse Aveyron partielle) : NE PAS le classer.
@@ -1143,6 +1164,8 @@ class Provision(commands.Cog):
             d[r["name"]] = (r["vmid"], key)
         # liste vide = anomalie (token filtré / glitch PVE) -> traiter comme indisponible
         # pour NE PAS archiver tous les salons par erreur.
+        if d:
+            self._heb_names = heb
         return d or None
 
     # ------------------------------------------------------------------ rewiring
