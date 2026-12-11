@@ -26,6 +26,7 @@ fichier :
 import discord
 
 from ..core import format as fmt
+from .dns import chunk_lines
 
 
 def _pdelta(cur, prev, unit="", dec=0):
@@ -196,8 +197,10 @@ async def emb_sauvegardes(bot, h=None):
         else:
             flag = "⚠️" if age > 108000 else "✅"
             lines.append(f"{flag} **{name}** — {fmt.humanize_duration(age)}{szs}")
-    if lines:
-        emb.add_field(name="Par guest", value="\n".join(lines)[:1024], inline=False)
+    # 44 guests ne tiennent pas dans 1024 caractères : la coupe [:1024] laissait un « ✅ »
+    # sans nom et masquait les derniers guests (2026-12-11) -> un champ par tranche.
+    for i, part in enumerate(chunk_lines(lines, limit=1024, fence=False)):
+        emb.add_field(name="Par guest" if i == 0 else "Par guest (suite)", value=part, inline=False)
     if not summ and not lines:
         # 2026-08-20 : Influx muet ≠ sauvegardes saines — l'embed sortait VERT et quasi
         # vide quand la collecte était en panne. Gris + le dire, jamais un feu vert.
@@ -640,7 +643,8 @@ async def emb_syno_fiche(bot, h=None):
 
 
 async def emb_reseau(bot, h=None):
-    """Réseau : routeur CRS305 (SNMP), WAN (ping/speedtest), services publics (uptime)."""
+    """Réseau : routeur principal CT140, MikroTik CRS305 en secours VRRP (SNMP), WAN
+    (ping/speedtest), services publics (uptime)."""
     pending = {}
     inf = bot.influx
     rt = await inf.router_status()
@@ -660,20 +664,46 @@ async def emb_reseau(bot, h=None):
     # l'ignore, mais réutiliser son nom pour l'hôte du routeur ferait silencieusement
     # lire le NAS le jour où quelqu'un déplace cette ligne (le rendu, lui, est
     # inchangé : c'était déjà une variable locale avant l'extraction du 2026-08-11).
+    # Depuis le 08/12/2026 le routeur PRINCIPAL est CT140 ; le MikroTik ne fait plus que
+    # secours VRRP. L'afficher seul en « 🟢 Routeur » ne disait rien de l'état réel.
+    ct = next((c for c in await inf.ct_table() if c.get("name") == "routeur"), None)
+    if ct and ct["running"]:
+        emb.add_field(
+            name="🧭 Routeur principal — CT140",
+            value=(f"🟢 en ligne · CPU {ct['cpu_pct']:.0f}% · RAM {ct['ram_pct']:.0f}% · "
+                   f"uptime {fmt.humanize_duration(int(ct['uptime']))}"),
+            inline=False)
+    else:
+        emb.add_field(name="🧭 Routeur principal — CT140",
+                      value="🔴 arrêté ou muet (métriques PVE absentes)", inline=False)
+        color = fmt.RED
     rh = rt.get("host") or {}
     if rh:
         mt, mu = f(rh, "mem_total_blocks"), f(rh, "mem_used_blocks")
         mempct = (mu / mt * 100) if mt else 0
         temp = f(rh, "cpu_temp")
+        # VRRP (SNMP ifOperStatus) : 1 = MAÎTRE (le MikroTik route), 2 = en attente.
+        # vrrp-dns exclu : c'est la VIP d'AdGuard, sans rapport avec le routage.
+        vr = [i for i in (rt.get("ifs") or []) if str(i.get("ifname", "")).startswith("vrrp-gw")
+              or i.get("ifname") == "vrrp-wan"]
+        maitre = sorted(i["ifname"] for i in vr if int(f(i, "oper_status")) == 1)
+        if not vr:
+            role = "⚪ état VRRP non lu"
+        elif maitre:
+            role = f"🟠 **a repris la main** sur {', '.join(maitre)}"
+            color = fmt.RED if color == fmt.RED else fmt.ORANGE
+        else:
+            role = f"🟢 en attente ({len(vr)} VIP en secours)"
         emb.add_field(
-            name="🧭 Routeur CRS305",
-            value=(f"🟢 en ligne · CPU {f(rh, 'cpu_load'):.0f}% · {temp:.0f}°C · "
+            name="🛟 MikroTik CRS305 — secours VRRP",
+            value=(f"{role}\nCPU {f(rh, 'cpu_load'):.0f}% · {temp:.0f}°C · "
                    f"RAM {mempct:.0f}% · uptime {fmt.humanize_duration(int(f(rh, 'uptime') / 100))}"),
             inline=False)
         if temp >= 65:
             color = fmt.RED
     else:
-        emb.add_field(name="🧭 Routeur CRS305", value="⚠️ pas de données SNMP", inline=False)
+        emb.add_field(name="🛟 MikroTik CRS305 — secours VRRP", value="⚠️ pas de données SNMP",
+                      inline=False)
     # WAN latence + débit
     inet = [r for r in (wan.get("ping") or []) if r.get("url") in ("1.1.1.1", "8.8.8.8")]
     if inet:
@@ -703,7 +733,7 @@ async def emb_reseau(bot, h=None):
         # généralisée (tous les vhosts DOWN) faisait rejeter l'embed entier.
         emb.add_field(name="🔗 Services publics (HTTPS)", value=val[:1024], inline=False)
     emb.color = color
-    emb.set_footer(text="routeur SNMP · WAN ping/speedtest · uptime synthétique · rafraîchi")
+    emb.set_footer(text="CT140 métriques PVE · MikroTik SNMP · WAN ping/speedtest · uptime synthétique · rafraîchi")
     return emb, pending
 
 

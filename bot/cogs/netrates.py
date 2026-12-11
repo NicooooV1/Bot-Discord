@@ -1,10 +1,9 @@
 """Débits réseau par invité, par hyperviseur et vers Internet : /debits.
 
 ⚠️ SÉMANTIQUE, à ne pas confondre (c'est la question que pose tout le monde) :
-  - la ligne « Uplink » vient des compteurs SNMP de sfp-sfpplus1, la liaison
-    MikroTik → Bbox. Elle porte le trafic Internet MAIS AUSSI le hairpin : faute de
-    split-DNS, les clients Jellyfin de la maison sortent vers l'IP publique et
-    reviennent par ce même lien. Un pic mesuré ici n'est donc pas forcément de
+  - la ligne « Uplink » vient des compteurs de l'interface `wan` du routeur CT140
+    (liaison → Bbox depuis le 08/12). Elle porte le trafic Internet MAIS AUSSI le
+    hairpin éventuel. Un pic mesuré ici n'est donc pas forcément de
     l'Internet, et le vrai plafond reste celui du lien montant de la Box ;
   - les lignes par invité viennent de netin/netout de PVE, soit le trafic TOTAL de
     leur interface — un rsync entre deux CT du même VLAN y apparaît, alors qu'il ne
@@ -23,8 +22,9 @@ from ..core.permissions import read_check
 
 log = logging.getLogger("discord-bot.netrates")
 
-# Interface WAN du MikroTik (uplink vers la Bbox). Cf. mémoire réseau : sfp-sfpplus1.
-WAN_IF = "sfp-sfpplus1"
+# Uplink vers la Bbox = `wan` de CT140, vu côté hôte (veth140i4). Plus sfp-sfpplus1 du
+# MikroTik depuis que CT140 route (08/12/2026).
+WAN_IF = "veth140i4"
 
 
 def _fit(lines, budget=1024):
@@ -93,13 +93,13 @@ class NetRates(commands.Cog):
             wan = None
         if wan and (wan["down_avg"] or wan["up_avg"] or wan["down_max"] or wan["up_max"]):
             emb.add_field(
-                name=f"🌐 Uplink MikroTik → Box — {wan['ifname']}",
+                name="🌐 Uplink routeur CT140 → Box (wan)",
                 value=(f"⬇️ **{_fmt_pair(wan['down_avg'], wan['down_max'])}**\n"
                        f"⬆️ **{_fmt_pair(wan['up_avg'], wan['up_max'])}**"),
                 inline=False)
         else:
-            emb.add_field(name="🌐 Uplink MikroTik → Box",
-                          value=f"⚠️ pas de données SNMP pour `{WAN_IF}`", inline=False)
+            emb.add_field(name="🌐 Uplink routeur CT140 → Box",
+                          value=f"⚠️ pas de compteurs Telegraf pour `{WAN_IF}`", inline=False)
 
         # --- par invité + hyperviseur ---------------------------------------
         try:

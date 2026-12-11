@@ -484,12 +484,12 @@ from(bucket:"{self._b}")
         rows.sort(key=lambda e: e["in_avg"] + e["out_avg"], reverse=True)
         return rows
 
-    async def wan_rates(self, rng="1h", ifname="sfp-sfpplus1"):
-        """Débit réel vers Internet, mesuré sur l'interface WAN du MikroTik.
+    async def wan_rates(self, rng="1h", ifname="veth140i4"):
+        """Débit réel vers Internet = interface `wan` du routeur CT140 (depuis le 08/12 ;
+        avant : sfp-sfpplus1 du MikroTik, qui n'est plus l'uplink).
 
-        Même logique de dérivée que net_rates : `in_octets`/`out_octets` sont des
-        compteurs SNMP cumulés. `ifname` par défaut = l'uplink vers la Box.
-        Attention au sens : `in_octets` sur le WAN = ce qui DESCEND depuis Internet.
+        Compteurs Telegraf `net` de la veth CÔTÉ HÔTE (veth140i4 = net4 de CT140), donc
+        sens inversé : `bytes_sent` de l'hôte = ce que CT140 reçoit = ce qui DESCEND.
         """
         rng = self._rng(rng)
         safe_if = _esc(ifname)
@@ -498,9 +498,9 @@ from(bucket:"{self._b}")
             return f'''
 from(bucket:"{self._b}")
   |> range(start:-{rng})
-  |> filter(fn:(r)=> r._measurement=="mikrotik_interface"
-        and r.ifname=="{safe_if}"
-        and (r._field=="in_octets" or r._field=="out_octets"))
+  |> filter(fn:(r)=> r._measurement=="net"
+        and r.interface=="{safe_if}"
+        and (r._field=="bytes_sent" or r._field=="bytes_recv"))
   |> derivative(unit:1s, nonNegative:true)
   |> group(columns:["_field"])
   |> {agg}()'''
@@ -508,7 +508,7 @@ from(bucket:"{self._b}")
         out = {"ifname": ifname}
         for agg, suffix in (("mean", "avg"), ("max", "max")):
             for r in await self.aq(flux(agg)):
-                direction = "down" if r.get("_field") == "in_octets" else "up"
+                direction = "down" if r.get("_field") == "bytes_sent" else "up"
                 try:
                     out[f"{direction}_{suffix}"] = float(r.get("_value") or 0)
                 except (TypeError, ValueError):

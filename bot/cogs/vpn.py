@@ -220,7 +220,7 @@ def build_embed(data, rate_map, *, poll_s, stale=None):
     """Tableau #vpn. `stale` = (âge en s, erreur) si le dernier relevé a échoué."""
     mode = mode_of(data)
     if mode == "primaire":
-        color, mt_txt = fmt.GREEN, "🟢 **PRIMAIRE** — les VPN se terminent sur le R820 (`wg-vpn`/`wg-avy`), le MikroTik relaie udp/39671."
+        color, mt_txt = fmt.GREEN, "🟢 **PRIMAIRE** — les VPN se terminent sur le R820 (`wg-vpn`/`wg-avy`), le routeur CT140 relaie udp/39671."
     elif mode == "secours":
         color, mt_txt = fmt.ORANGE, "🟠 **SECOURS** — le MikroTik a pris le relais sur `wg0` (R820 vu injoignable par son netwatch)."
     else:

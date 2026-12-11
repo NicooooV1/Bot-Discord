@@ -50,6 +50,16 @@ class TestParse(unittest.TestCase):
         rw = dns.parse_querylog({"data": [_row("2026-08-28T17:59:30Z", reason="Rewrite")]})
         self.assertFalse(rw[0]["blocked"])
 
+    def test_horodatage_adguard_1_0(self):
+        # AdGuard 1.0 : heure locale avec décalage, parfois sans fraction (2026-12-11)
+        a = dns._parse_ts("2026-12-11T08:05:03.158197401+01:00")
+        self.assertEqual((a.hour, a.microsecond, a.utcoffset()), (7, 158197, dt.timedelta(0)))
+        self.assertEqual(dns._parse_ts("2026-12-11T08:05:03+01:00").hour, 7)
+        self.assertEqual(dns._parse_ts("2026-08-28T17:59:30Z").hour, 17)
+        # curseur stocké par isoformat() (+00:00)
+        self.assertEqual(dns._parse_ts("2026-12-11T07:05:03.5+00:00").microsecond, 500000)
+        self.assertIsNone(dns._parse_ts("pas une date"))
+
     def test_curseur(self):
         rows = dns.parse_querylog(PAYLOAD)
         cur = dns._parse_ts("2026-08-28T17:59:30.5Z")

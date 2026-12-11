@@ -55,6 +55,7 @@ PIÈGES CONNUS
 import base64
 import datetime as dt
 import logging
+import re
 from collections import Counter
 
 import discord
@@ -80,7 +81,7 @@ BLOCKED_REASONS = frozenset({"FilteredBlackList", "FilteredSafeBrowsing", "Filte
 # client est affiché par son IP nue : on ne devine pas un nom de machine.
 KNOWN_CLIENTS = {
     "10.3.10.200": "hyperviseur pve",
-    "10.3.10.1": "routeur CRS305",
+    "10.3.10.1": "routeur CT140",
     "10.3.10.53": "AdGuard (lui-même)",
     "10.3.10.106": "bot Edmine (CT106)",
 }
@@ -88,16 +89,24 @@ KNOWN_CLIENTS = {
 
 # ============================================================ fonctions pures (testées)
 
+_TS_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$")
+
+
 def _parse_ts(s):
-    """« 2026-08-28T17:59:30.022823354Z » -> datetime UTC aware. None si illisible."""
-    if not s:
+    """« 2026-08-28T17:59:30.022823354Z » -> datetime UTC aware. None si illisible.
+    Fraction (jusqu'aux ns) tronquée à 6 chiffres ; décalage RESPECTÉ : AdGuard 1.0 renvoie
+    l'heure locale « +01:00 », lue jusque-là comme de l'UTC (1 h d'écart) et rejetée quand
+    la fraction manquait (2026-12-11)."""
+    m = _TS_RE.match(s or "")
+    if not m:
         return None
+    base, frac, tz = m.groups()
+    tz = "+00:00" if tz in (None, "Z") else tz
     try:
-        base, _, frac = s.rstrip("Z").partition(".")
-        frac = (frac + "000000")[:6]
-        return dt.datetime.fromisoformat(f"{base}.{frac}").replace(tzinfo=dt.timezone.utc)
+        t = dt.datetime.fromisoformat(f"{base}.{((frac or '') + '000000')[:6]}{tz}")
     except ValueError:
         return None
+    return t.astimezone(dt.timezone.utc)
 
 
 def _safe(s, n=80):

@@ -58,7 +58,7 @@ SUPER_CHANNELS = [
     ("stockage",      "stockage",      "Stockage : thinpool, storages Proxmox, remplissage."),
     ("seedbox",       "seedbox",       "Seedbox : ratio, upload, top torrents, VPN, port-forwarding."),
     ("nas",           "nas",           "NAS Synology : capacité, santé disques/SMART, RAID, température."),
-    ("reseau",        "reseau",        "Réseau : routeur CRS305, WAN (latence/débit), services publics."),
+    ("reseau",        "reseau",        "Réseau : routeur CT140 (secours MikroTik), WAN (latence/débit), services publics."),
     ("services",      "services",      "Santé des services (Postgres/Vaultwarden/mail/*arr…)."),
     ("dns",           "dns",           "DNS maison (AdGuard Home CT125) : requêtes bloquées, bilan horaire."),
 ]
