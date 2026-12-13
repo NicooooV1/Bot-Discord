@@ -156,8 +156,9 @@ class Reports(commands.Cog):
         if bot.loki.enabled:
             try:
                 rows = await bot.loki.instant(
-                    'topk(5, sum by (host) (count_over_time({host=~".+"} '
-                    '| level=~"warning|err|crit|alert|emerg" [24h])))')
+                    # level = label indexé → dans le sélecteur (sinon scan complet = timeout 10 s) ; regex ancrée
+                    'topk(5, sum by (host) (count_over_time({host=~".+", '
+                    'level=~"(?i)warn|warning|err|error|crit|alert|emerg"} [24h])))')
                 rows.sort(key=lambda r: -float(r[2]))
             except Exception:
                 log.exception("rapport: requête Loki top logs échouée")
