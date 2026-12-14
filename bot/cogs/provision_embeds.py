@@ -716,8 +716,11 @@ async def emb_reseau(bot, h=None):
             color = fmt.RED
     sp = wan.get("speedtest") or {}
     if sp:
-        emb.add_field(name="⚡ Débit fibre",
-                      value=f"↓ {f(sp, 'down_mbps'):.0f} / ↑ {f(sp, 'up_mbps'):.0f} Mbit/s")
+        # Mesure Ookla multi-flux lancée par l hôte : elle traverse CT140 (NAT + nft) jusqu à
+        # Internet -> c est le débit réel que CT140 sait sortir, pas un débit de lien local.
+        emb.add_field(name="⚡ Débit Internet réel via CT140",
+                      value=f"↓ {f(sp, 'down_mbps'):.0f} / ↑ {f(sp, 'up_mbps'):.0f} Mbit/s\n"
+                            f"-# speedtest Ookla toutes les 30 min, ping {f(sp, 'ping_ms'):.0f} ms")
     # services publics (uptime synthétique)
     if vh:
         up, downs = 0, []
