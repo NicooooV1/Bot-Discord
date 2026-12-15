@@ -751,7 +751,8 @@ async def emb_reseau(bot, h=None):
         # box ; vérifié identique depuis les conteneurs (CT105/CT100 ≈ 7 Gbit/s, 15/12).
         link = f(sp, "link_mbps")
         lignes = [f"Max 7 j : **↓ {f(mx, 'down_mbps'):.0f} / ↑ {f(mx, 'up_mbps'):.0f} Mbit/s**" if mx else None,
-                  f"Dernière mesure : ↓ {f(sp, 'down_mbps'):.0f} / ↑ {f(sp, 'up_mbps'):.0f} Mbit/s · ping {f(sp, 'ping_ms'):.0f} ms",
+                  f"Dernière mesure : ↓ {f(sp, 'down_mbps'):.0f} / ↑ {f(sp, 'up_mbps'):.0f} Mbit/s · ping {f(sp, 'ping_ms'):.0f} ms"
+                  + (f" · [voir le résultat]({sp['url']})" if sp.get("url") else ""),
                   f"Lien SFP serveur ↔ box : {link / 1000:g} Gbit/s" if link else None,
                   "-# speedtest Ookla toutes les 30 min, de l'hôte à Internet via CT140 et la Bbox"]
         emb.add_field(name="⚡ Débit Internet (WAN Bbox)",
