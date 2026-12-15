@@ -413,6 +413,10 @@ class Config:
         self.grafana_token = g("GRAFANA_TOKEN", "").strip()
         self.grafana_alert_channel_id = _int(g("GRAFANA_ALERT_CHANNEL_ID")) or self.alert_channel_id
         self.grafana_poll_seconds = max(30, _int(g("GRAFANA_POLL_SECONDS", "60"), 60))
+        # Salon des alertes URGENTES (Nico 15/12/2026 : #alertes est muet, trop de bruit).
+        # Les alertes Grafana de sévérité critique y vont À LA PLACE de #alertes ; vide = désactivé.
+        # Pas de mention (Nico : « je recevrais toutes les notifications ») : le salon reste rare.
+        self.urgent_channel_id = _int(g("URGENT_CHANNEL_ID"))
         self.dns_channel_id = _int(g("DNS_CHANNEL_ID"))          # repli si non provisionné
         self.dns_poll_seconds = max(15, _int(g("DNS_POLL_SECONDS", "60"), 60))
         self.dns_feed_logs = g("DNS_FEED_LOGS", "0").strip().lower() in ("1", "true", "oui", "yes")

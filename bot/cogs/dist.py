@@ -355,9 +355,8 @@ class Dist(commands.Cog):
 
     # ------------------------------------------------------------------ parc
     # Seuils (dérivés de la cadence de phone-home) : une instance qui n'a pas parlé depuis
-    # ~2,5× son intervalle attendu est en « silence radio ». Anti-spam : une alerte par
-    # instance par PARK_ALERT_COOLDOWN, et une note de RÉTABLISSEMENT quand elle repart.
-    PARK_ALERT_COOLDOWN = 6 * 3600
+    # ~2,5× son intervalle attendu est en « silence radio ». Anti-spam : UNE alerte par
+    # épisode (changement de niveau), et une note de RÉTABLISSEMENT quand elle repart.
 
     @staticmethod
     def _fmt_age(seconds):
@@ -453,9 +452,10 @@ class Dist(commands.Cog):
             prev = alerted.get(aid) or {}
             prev_level = prev.get("level", "ok")
             if level in ("warn", "crit"):
-                # alerter si nouveau problème, aggravation, ou cooldown écoulé
-                due = (level != prev_level
-                       or now - float(prev.get("ts", 0)) > self.PARK_ALERT_COOLDOWN)
+                # alerter si nouveau problème ou changement de niveau — PLUS de rappel
+                # périodique (Nico 15/12 : 22 « silence radio » en 7 j pour la même
+                # instance de test) ; l'état courant reste visible via /dist parc.
+                due = level != prev_level
                 if due:
                     try:
                         await chan.send(embed=self._park_alert_embed(inst, level, txt))

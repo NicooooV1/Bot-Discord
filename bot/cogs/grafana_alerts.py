@@ -10,13 +10,16 @@ CE QUE FAIT CE COG
 1. `poll` (GRAFANA_POLL_SECONDS, défaut 60 s) : lit les alertes ACTIVES de l'alertmanager
    intégré de Grafana (`GET /api/alertmanager/grafana/api/v2/alerts`, token de compte de
    service « edmine », rôle Viewer = lecture seule) et compare à l'état persisté :
-     - nouvelle empreinte (fingerprint)  → embed 🔴/🟠 dans le salon des alertes ;
-     - empreinte disparue                → embed ✅ Résolu, clé effacée.
+     - nouvelles empreintes (fingerprint) → UN embed 🔴/🟠 par règle (instances groupées) ;
+       sévérité critique → salon URGENT_CHANNEL_ID s'il est configuré, sinon #alertes ;
+     - empreintes disparues → le message d'origine est ÉDITÉ en ✅ Résolu (pas de nouveau
+       message : une édition ne notifie pas) quand toutes ses instances sont résolues.
+     (Nico 15/12/2026 : #alertes muet car trop bavard, il fallait un salon rare et utile.)
    L'état vit dans state.json, espace « grafana » (une clé par fingerprint) : un
    redémarrage du bot ne re-poste PAS ce qui est déjà en cours, et une alerte résolue
    pendant l'arrêt poste bien son ✅ au premier cycle.
-2. Grafana injoignable : on ne résout RIEN (une API muette n'est pas une alerte guérie),
-   on poste UNE fois « ⚠️ Grafana injoignable » (edge-trigger, clé `_unreachable`) et
+2. Grafana injoignable (UNREACHABLE_AFTER cycles d'affilée, pour ignorer un simple
+   redémarrage) : on ne résout RIEN (une API muette n'est pas une alerte guérie), on poste UNE fois « ⚠️ Grafana injoignable » (edge-trigger, clé `_unreachable`) et
    son ✅ quand ça revient. C'est la surveillance de la chaîne elle-même, qui manquait.
 3. `/grafana` : liste les alertes actives (lecture seule).
 
@@ -42,6 +45,8 @@ log = logging.getLogger("discord-bot.grafana_alerts")
 ALERTS_PATH = "/api/alertmanager/grafana/api/v2/alerts"
 MAX_POSTS_PER_CYCLE = 8          # anti-rafale : le reste part au cycle suivant
 UNREACHABLE_KEY = "_unreachable"
+UNREACHABLE_AFTER = 3            # cycles ratés d'affilée avant « injoignable » (un restart de Grafana ≈ 20 s)
+URGENT_SEVERITIES = {"critical", "crit"}   # → salon URGENT_CHANNEL_ID s'il est configuré
 DESC_MAX = 900
 
 _SEV_COLOR = {"critical": fmt.RED, "crit": fmt.RED, "error": fmt.RED,
@@ -152,6 +157,43 @@ def resolved_embed(a):
         color=fmt.GREEN)
 
 
+def group_new(new):
+    """Nouvelles alertes → groupes (même règle + même sévérité) dans l'ordre de `new`.
+    Le 11/12, une seule panne a fait 12 messages « Unite systemd en echec » (un par CT) :
+    regroupées, elles n'en font plus qu'un."""
+    groups = {}
+    for a in new:
+        groups.setdefault((a["name"], a["severity"]), []).append(a)
+    return list(groups.values())
+
+
+def firing_embed_group(alerts):
+    emb = firing_embed(alerts[0])
+    hosts = sorted({a["host"] for a in alerts if a["host"]})
+    if len(alerts) > 1:
+        emb.title = f"{emb.title[:200]} — {len(alerts)} instances"
+        for i, f in enumerate(emb.fields):
+            if f.name == "Hôte":
+                emb.set_field_at(i, name=f"Hôtes ({len(hosts)})", inline=False,
+                                 value=_clean(", ".join(f"`{h}`" for h in hosts), 1000))
+                break
+    return emb
+
+
+def resolved_edit_embed(prev, now=None):
+    """Embed qui REMPLACE le message d'alerte quand toutes ses instances sont résolues
+    (une édition ne notifie personne, un nouveau message si : Nico 15/12)."""
+    now = time.time() if now is None else now
+    hosts = prev.get("hosts") or ([prev["host"]] if prev.get("host") else [])
+    desc = (", ".join(f"`{_clean(h, 60)}`" for h in hosts) + " · ") if hosts else ""
+    desc += f"résolue le {time.strftime('%d/%m à %H:%M', time.localtime(now))}"
+    t0 = prev.get("t0")
+    if t0:
+        desc += f" (active {fmt.humanize_duration(max(0, int(now - t0)))})"
+    return discord.Embed(title=f"✅ Résolu — {_clean(prev.get('value') or '?', 200)}",
+                         description=desc + ".", color=fmt.GREEN)
+
+
 # ============================================================================ cog
 
 class GrafanaAlerts(commands.Cog):
@@ -164,6 +206,7 @@ class GrafanaAlerts(commands.Cog):
         self._warned_no_channel = False
         self.last_error = None
         self.last_ok = 0.0
+        self._fails = 0
 
     async def cog_load(self):
         if not self.bot.cfg.grafana_enabled:
@@ -194,13 +237,40 @@ class GrafanaAlerts(commands.Cog):
                 return None
         return ch
 
+    async def _urgent_channel(self):
+        """Salon des alertes critiques, ou None (non configuré / injoignable → #alertes)."""
+        cid = getattr(self.bot.cfg, "urgent_channel_id", 0)
+        if not cid:
+            return None
+        ch = self.bot.get_channel(cid)
+        if ch is None:
+            try:
+                ch = await self.bot.fetch_channel(cid)
+            except Exception as e:  # noqa: BLE001
+                log.warning("grafana_alerts: salon urgent %s injoignable (repli #alertes): %s", cid, e)
+                return None
+        return ch
+
+    async def _mark_resolved(self, prev):
+        """Édite le message d'alerte d'origine en « ✅ Résolu » (pas de nouveau message)."""
+        try:
+            ch = self.bot.get_channel(prev["ch"]) or await self.bot.fetch_channel(prev["ch"])
+            await ch.get_partial_message(prev["msg"]).edit(content=None,
+                                                           embed=resolved_edit_embed(prev))
+        except (discord.HTTPException, KeyError) as e:
+            # message supprimé à la main ou salon disparu : rien à reposter, c'est voulu
+            log.info("grafana_alerts: édition « résolu » impossible (%s): %s", prev.get("msg"), e)
+
     # ------------------------------------------------------------------ boucle
     @tasks.loop(seconds=60)
     async def poll(self):
         payload = await self.api.aget(ALERTS_PATH, quiet=True)
         if payload is None:
-            await self._unreachable(True)
+            self._fails += 1
+            if self._fails >= UNREACHABLE_AFTER:
+                await self._unreachable(True)
             return
+        self._fails = 0
         await self._unreachable(False)
         self.last_ok = time.time()
         current = parse_alerts(payload)
@@ -211,26 +281,44 @@ class GrafanaAlerts(commands.Cog):
         ch = await self._channel()
         if ch is None:
             return  # rien n'est marqué : on réessaie au prochain cycle, rien n'est perdu
+        urgent = await self._urgent_channel()
         none = discord.AllowedMentions.none()
         posted = 0
-        for a in new:
+        for grp in group_new(new):
             if posted >= MAX_POSTS_PER_CYCLE:
                 break
-            if alert_snoozed(self.bot.state, f"grafana:{a['name']}"):
-                self._space.set(a["fp"], {"level": a["severity"], "value": a["name"],
-                                          "host": a["host"], "snoozed": True})
+            name, sev = grp[0]["name"], grp[0]["severity"]
+            hosts = sorted({a["host"] for a in grp if a["host"]})
+            if alert_snoozed(self.bot.state, f"grafana:{name}"):
+                for a in grp:
+                    self._space.set(a["fp"], {"level": sev, "value": name,
+                                              "host": a["host"], "snoozed": True})
                 continue
-            await ch.send(embed=firing_embed(a), allowed_mentions=none)
-            self._space.set(a["fp"], {"level": a["severity"], "value": a["name"],
-                                      "host": a["host"]})
+            target = urgent if (urgent is not None and sev in URGENT_SEVERITIES) else ch
+            msg = await target.send(embed=firing_embed_group(grp), allowed_mentions=none)
+            for a in grp:
+                self._space.set(a["fp"], {"level": sev, "value": name, "host": a["host"],
+                                          "hosts": hosts, "msg": msg.id, "ch": target.id,
+                                          "t0": time.time()})
             posted += 1
+        gone = [self._space.get(fp) or {} for fp in resolved]
         for fp in resolved:
-            prev = self._space.get(fp) or {}
-            if not prev.get("snoozed"):
+            self._space.clear(fp)
+        # un message groupé n'est marqué résolu que quand TOUTES ses instances le sont
+        still = {(self._space.get(k) or {}).get("msg") for k in self._space.keys()
+                 if k != UNREACHABLE_KEY}
+        edited = set()
+        for prev in gone:
+            if prev.get("snoozed"):
+                continue
+            if prev.get("msg"):
+                if prev["msg"] not in still and prev["msg"] not in edited:
+                    await self._mark_resolved(prev)
+                    edited.add(prev["msg"])
+            else:  # alerte postée par l'ancienne version (aucun message mémorisé)
                 await ch.send(embed=resolved_embed({"name": prev.get("value"),
                                                     "host": prev.get("host")}),
                               allowed_mentions=none)
-            self._space.clear(fp)
 
     @poll.before_loop
     async def _before(self):

@@ -113,6 +113,43 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(c.grafana_poll_seconds, 30)             # plancher 30 s
         self.assertEqual(c.grafana_url, "http://g:3000")
 
+    def test_salon_urgent(self):
+        self.assertEqual(self._cfg().urgent_channel_id, 0)               # vide = désactivé
+        self.assertEqual(self._cfg(URGENT_CHANNEL_ID="333").urgent_channel_id, 333)
+
+
+class TestAntiBruit(unittest.TestCase):
+    """15/12/2026 : #alertes muet car trop bavard → regroupement + résolution par édition."""
+
+    def test_groupe_par_regle_et_severite(self):
+        cur = ga.parse_alerts([_alert(f"u{i}", "Unite systemd en echec", host=f"ct{i}") for i in range(12)]
+                              + [_alert("r", "RAID5 disque virtuel degrade", sev="critical")])
+        new, _ = ga.diff([], cur)
+        grps = ga.group_new(new)
+        self.assertEqual(len(grps), 2)                       # 13 alertes → 2 messages
+        self.assertEqual(grps[0][0]["severity"], "critical")  # le critique d'abord
+        self.assertEqual(len(grps[1]), 12)
+
+    def test_embed_groupe_liste_les_hotes(self):
+        cur = ga.parse_alerts([_alert("a", "X", host="bdd"), _alert("b", "X", host="loki")])
+        emb = ga.firing_embed_group(list(cur.values()))
+        self.assertIn("2 instances", emb.title)
+        champ = [f for f in emb.fields if f.name.startswith("Hôtes")][0]
+        self.assertIn("`bdd`", champ.value)
+        self.assertIn("`loki`", champ.value)
+
+    def test_embed_seul_inchange(self):
+        a = list(ga.parse_alerts([_alert("a", "X", host="bdd")]).values())
+        self.assertEqual(ga.firing_embed_group(a).title, ga.firing_embed(a[0]).title)
+
+    def test_embed_resolu_edite(self):
+        emb = ga.resolved_edit_embed({"value": "X", "hosts": ["bdd", "loki"], "t0": 1000.0}, now=4600.0)
+        self.assertTrue(emb.title.startswith("✅ Résolu — X"))
+        self.assertIn("`loki`", emb.description)
+        self.assertIn("active", emb.description)              # durée affichée
+        # ancien état sans hosts/t0 : ne plante pas
+        self.assertIn("résolue", ga.resolved_edit_embed({"value": "Y", "host": "pve"}).description)
+
 
 if __name__ == "__main__":
     unittest.main()

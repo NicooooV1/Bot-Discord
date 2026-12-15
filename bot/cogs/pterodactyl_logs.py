@@ -341,8 +341,9 @@ class PterodactylLogs(commands.Cog):
             return
         emb = discord.Embed(title=title, description=desc, color=fmt.RED)
         emb.set_footer(text=f"alerte: {ALERT_KEY} [crit] — détail dans #ptero-logs")
-        await ch.send(embed=emb, allowed_mentions=discord.AllowedMentions.none())
-        self._alerts.set_level(ALERT_KEY, "crit")
+        msg = await ch.send(embed=emb, allowed_mentions=discord.AllowedMentions.none())
+        # on mémorise le message pour l'ÉDITER en « résolu » (Nico 15/12 : moins de messages)
+        self._alerts.set_level(ALERT_KEY, "crit", value=f"{ch.id}:{msg.id}")
 
     async def _maybe_resolve(self):
         if not self._alerts.level(ALERT_KEY):
@@ -350,12 +351,24 @@ class PterodactylLogs(commands.Cog):
         last = self._last_incident or 0
         if time.time() - last < RESOLVE_AFTER_MIN * 60:
             return
-        ch = await self._channel(self.cfg.alert_channel_id, "#alertes")
-        if ch is not None and not alert_snoozed(self.bot.state, ALERT_KEY):
-            await ch.send(embed=discord.Embed(
-                title="✅ Résolu — Pterodactyl : incident",
-                description=f"Aucune nouvelle erreur depuis {RESOLVE_AFTER_MIN} min.",
-                color=fmt.GREEN))
+        emb = discord.Embed(
+            title="✅ Résolu — Pterodactyl : incident",
+            description=f"Aucune nouvelle erreur depuis {RESOLVE_AFTER_MIN} min "
+                        f"(résolu le {dt.datetime.now().strftime('%d/%m à %H:%M')}).",
+            color=fmt.GREEN)
+        ref = str((self._alerts.get(ALERT_KEY) or {}).get("value") or "")
+        if not alert_snoozed(self.bot.state, ALERT_KEY):
+            if ":" in ref:   # édite l'alerte d'origine : pas de nouveau message
+                try:
+                    cid, mid = (int(x) for x in ref.split(":", 1))
+                    ch = self.bot.get_channel(cid) or await self.bot.fetch_channel(cid)
+                    await ch.get_partial_message(mid).edit(embed=emb)
+                except (ValueError, discord.HTTPException) as e:
+                    log.info("pterodactyl_logs: édition « résolu » impossible (%s): %s", ref, e)
+            else:            # incident ouvert par l'ancienne version
+                ch = await self._channel(self.cfg.alert_channel_id, "#alertes")
+                if ch is not None:
+                    await ch.send(embed=emb)
         self._alerts.clear(ALERT_KEY)
 
 
