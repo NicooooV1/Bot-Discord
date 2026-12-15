@@ -1,7 +1,6 @@
-"""Journal Dolibarr (CT108 `dolibarr`, doli.nicov1.fr) dans #doli-logs — catégorie 🔒 Lock,
-propriétaire uniquement (demande Nico 2026-08-29 : « un salon log complet des logs
-dolibarr sur discord »). Dolibarr contient des données de gestion (clients, factures) :
-le salon est rangé dans Lock comme #jelly-logs, jamais dans Supervision.
+"""Journal Dolibarr (CT108 `dolibarr`, doli.nicov1.fr) dans #journaux-live, incidents dans
+#alertes. Nico 2026-12-15 : salon dédié #doli-logs supprimé (« ne sert à rien »), le flux
+filtré va dans #journaux-live avec le reste.
 
 D'OÙ VIENNENT LES LIGNES
 ------------------------
@@ -46,7 +45,7 @@ GARDE-FOUS
     « ✅ Résolu » après RESOLVE_AFTER_MIN minutes sans nouvel incident. Les mots restent
     factuels : le bot rapporte une ligne de journal, il n'interprète pas.
 
-CE QUE CE COG NE FAIT PAS : il ne crée aucun salon (provision._provision_dolibarr_log_channel)
+CE QUE CE COG NE FAIT PAS : il ne crée aucun salon
 et ne touche jamais à Dolibarr — lecture seule de Loki.
 """
 import datetime as dt
@@ -232,13 +231,11 @@ def incidents(entries):
 # ============================================================ le cog
 
 class DolibarrLogs(commands.Cog):
-    """Flux des journaux Dolibarr (Loki) vers #doli-logs, incidents vers #alertes."""
+    """Flux des journaux Dolibarr (Loki) vers #journaux-live, incidents vers #alertes."""
 
     def __init__(self, bot):
         self.bot = bot
         self.cfg = bot.cfg
-        prov = bot.state.get("prov", {}) or {}
-        self.channel_id = prov.get("dolibarr_logs") or self.cfg.dolibarr_logs_channel_id
         self._cursor_ns = bot.state.get("dolibarr_logs_cursor_ns")
         self._alerts = bot.state.ns("dolibarr")
         self._last_incident = bot.state.get("dolibarr_last_incident_ts")
@@ -300,12 +297,12 @@ class DolibarrLogs(commands.Cog):
         if inc is not None:
             await self._fire(*inc)
 
-        # -- #doli-logs ---------------------------------------------------------------
-        ch = await self._channel(self.channel_id, "#doli-logs")
+        # -- #journaux-live (id posé par provision au démarrage, lu à chaque cycle) ------
+        ch = await self._channel(self.cfg.live_log_channel_id, "#journaux-live")
         if ch is None:
             if not self._warned_no_channel:
-                log.warning("dolibarr_logs: aucun salon #doli-logs (provisioning non fait "
-                            "ou DOLIBARR_LOGS_CHANNEL_ID vide) — flux inactif, curseur figé")
+                log.warning("dolibarr_logs: #journaux-live inconnu "
+                            "(provisioning non fait) — flux inactif, curseur figé")
                 self._warned_no_channel = True
             return
         self._warned_no_channel = False
@@ -322,7 +319,7 @@ class DolibarrLogs(commands.Cog):
             for msg in chunk(blocks):
                 await ch.send(msg[:2000], allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
-            log.warning("dolibarr_logs: envoi vers #doli-logs échoué — rejoué au cycle suivant",
+            log.warning("dolibarr_logs: envoi vers #journaux-live échoué — rejoué au cycle suivant",
                         exc_info=True)
             return
         # curseur avancé seulement après envoi réussi
@@ -344,7 +341,7 @@ class DolibarrLogs(commands.Cog):
         if ch is None:
             return
         emb = discord.Embed(title=title, description=desc, color=fmt.RED)
-        emb.set_footer(text=f"alerte: {ALERT_KEY} [crit] — détail dans #doli-logs")
+        emb.set_footer(text=f"alerte: {ALERT_KEY} [crit] — détail dans #journaux-live")
         await ch.send(embed=emb, allowed_mentions=discord.AllowedMentions.none())
         self._alerts.set_level(ALERT_KEY, "crit")
 

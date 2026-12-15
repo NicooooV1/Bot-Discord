@@ -453,52 +453,9 @@ class Provision(commands.Cog):
         self.prov["jellyfin_logs"] = ch.id
         return ch
 
-    async def _provision_dolibarr_log_channel(self, guild):
-        """Salon #doli-logs dans « 🔒 Lock » : journal Dolibarr (CT108) lu dans Loki par le
-        cog DolibarrLogs — propriétaire uniquement, comme #jelly-logs (Nico 2026-08-29 :
-        données de gestion). Même mécanique que _provision_jellyfin_log_channel."""
-        if not (getattr(self.cfg, "dolibarr_logs_enabled", True) and self.cfg.loki_url):
-            return
-        ow = self._lock_fn(guild)
-        if ow is None:
-            log.warning("rôles M/O non résolus — #doli-logs NON provisionné ce cycle")
-            return
-        cat = await self._ensure_lock_category(guild)
-        name = "doli-logs"
-        cid = self.prov.get("dolibarr_logs")
-        ch = guild.get_channel(cid) if cid else None
-        if not isinstance(ch, discord.TextChannel):
-            ch = discord.utils.get(cat.text_channels, name=name)
-        if not isinstance(ch, discord.TextChannel):
-            ch = await guild.create_text_channel(
-                name=name, category=cat, overwrites=ow,
-                topic="Journal Dolibarr (CT108) : applicatif, apache (erreurs, HTTP ≥ 400), "
-                      "cron en échec — propriétaire uniquement. Incidents → #alertes.",
-                reason="auto-provision : journal Dolibarr")
-            log.info("salon doli-logs créé: #%s", ch.name)
-        else:
-            if ch.category_id != cat.id:
-                try:
-                    await ch.edit(category=cat, sync_permissions=True,
-                                  reason="auto-provision: rangement dans Lock")
-                except discord.HTTPException:
-                    log.warning("#doli-logs : rangement dans Lock impossible")
-            ow = self._lock_want(guild, ch)
-            if ow is not None and perms.ovw_drifted(ch, ow):
-                try:
-                    await ch.edit(overwrites=ow,
-                                  reason="salon doli-logs : propriétaire uniquement")
-                except discord.HTTPException:
-                    log.exception("application des permissions de doli-logs")
-        self.prov["dolibarr_logs"] = ch.id
-        cog = self.bot.get_cog("DolibarrLogs")
-        if cog is not None:
-            cog.channel_id = ch.id
-        return ch
-
     async def _provision_hebergement_log_channel(self, guild):
         """Salon #hebergement-logs dans « 🔒 Lock » : redirections VPS de la boutique (cog HebergementLogs,
-        Nico 2026-12-07) — propriétaire uniquement. Même mécanique que _provision_dolibarr_log_channel."""
+        Nico 2026-12-07) — propriétaire uniquement. Même mécanique que _provision_jellyfin_log_channel."""
         if not self.cfg.loki_url:
             return
         ow = self._lock_fn(guild)
@@ -535,7 +492,7 @@ class Provision(commands.Cog):
         """Salon #ptero-logs dans « 🔒 Lock » : journaux Pterodactyl (panel CT101 + Wings
         CT100) lus dans Loki par le cog PterodactylLogs — propriétaire uniquement (Nico
         2026-08-29 : comptes et serveurs de jeu). Même mécanique que
-        _provision_dolibarr_log_channel."""
+        _provision_jellyfin_log_channel."""
         if not (getattr(self.cfg, "pterodactyl_logs_enabled", True) and self.cfg.loki_url):
             return
         ow = self._lock_fn(guild)
@@ -752,7 +709,6 @@ class Provision(commands.Cog):
                 lock_cat = await self._ensure_lock_category(guild)
                 await self._provision_node_channel(guild)
                 await self._provision_jellyfin_log_channel(guild)
-                await self._provision_dolibarr_log_channel(guild)
                 await self._provision_pterodactyl_log_channel(guild)
                 await self._provision_hebergement_log_channel(guild)
                 # toute la catégorie Lock (salon nœud + salons persos) = Gestion+O R820
