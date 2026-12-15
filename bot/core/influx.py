@@ -550,9 +550,11 @@ from(bucket:"{self._b}")
             f'|> filter(fn:(r)=> r._measurement=="ping" '
             f'and (r._field=="average_response_ms" or r._field=="percent_packet_loss")) '
             f'|> last() |> pivot(rowKey:["url"], columnKey:["_field"], valueColumn:"_value")')
+        # Ookla seul : les replis (speedtest-cli, cachefly) sont mono-flux et sous-estiment
+        # (1,1 Gbit/s au lieu de 7, vu le 15/12) ; fenêtre 2 h pour survivre à un refus Ookla.
         sp = await self.aq(
-            f'from(bucket:"{self._b}") |> range(start:-45m) '
-            f'|> filter(fn:(r)=> r._measurement=="wan_speedtest") |> last() '
+            f'from(bucket:"{self._b}") |> range(start:-2h) '
+            f'|> filter(fn:(r)=> r._measurement=="wan_speedtest" and r.engine=="ookla") |> last() '
             f'|> pivot(rowKey:["engine"], columnKey:["_field"], valueColumn:"_value")')
         # Plafond OBSERVÉ sur 7 j (Ookla seul : les moteurs de repli sous-estiment).
         mx = await self.aq(
