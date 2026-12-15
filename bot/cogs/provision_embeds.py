@@ -64,7 +64,7 @@ def _cpu_field(cpus):
 async def emb_materiel(bot, h=None):
     inf = bot.influx
     pending = {}          # baselines de delta à persister APRÈS écriture réussie (#21)
-    emb = discord.Embed(title="🔧 Matériel", color=fmt.BLURPLE)
+    emb = discord.Embed(title="🔧 Matériel — R820 · NAS · switch MikroTik", color=fmt.BLURPLE)
     emb.timestamp = discord.utils.utcnow()
     # 2026-08-20 : les sources attendues mais VIDES ce cycle sont listées en pied de
     # page — avant, une section absente disparaissait en silence et l'embed restait
@@ -150,8 +150,61 @@ async def emb_materiel(bot, h=None):
             emb.color = fmt.RED
     else:
         muettes.append("SMART")
+    # --- NAS Synology (résumé ; détail dans les salons du NAS) ---
+    h = await nas_health(bot, h)
+    sysd = (h or {}).get("system") or {}
+    if sysd:
+        ok = lambda v: "🟢" if v == 1 else "🔴"
+        st, fan = _syno_i(sysd, "system_status"), _syno_i(sysd, "system_fan_status")
+        lignes = [f"{ok(st)} système · {ok(_syno_i(sysd, 'power_status'))} alim · {ok(fan)} ventilo · "
+                  f"**{_syno_i(sysd, 'system_temp_c')} °C**"]
+        bad = st != 1 or fan != 1
+        for d in sorted((h.get("disks") or []), key=lambda x: str(x.get("disk_id"))):
+            ds, sect = _syno_i(d, "status"), _syno_i(d, "bad_sector")
+            bad |= ds != 1
+            lignes.append(f"{ok(ds)} {d.get('disk_id', '?')} · {_syno_i(d, 'temp_c')} °C"
+                          + (f" · ⚠️ {sect} secteur(s) défectueux" if sect else ""))
+        for rd in sorted((h.get("raid") or []), key=lambda x: str(x.get("raid_name"))):
+            nom, rs = str(rd.get("raid_name") or "?"), _syno_i(rd, "status")
+            bad |= rs != 1
+            tot, free = _syno_i(rd, "total_bytes"), _syno_i(rd, "free_bytes")
+            occ = "" if "pool" in nom.lower() or not tot else f" · {(tot - free) / tot * 100:.0f} % plein"
+            lignes.append(f"{ok(rs)} {nom}{occ}")
+        emb.add_field(name=f"🗄️ NAS {sysd.get('model') or 'Synology'}",
+                      value="\n".join(lignes)[:1024], inline=False)
+        if bad:
+            emb.color = fmt.RED
+    else:
+        muettes.append("NAS (SNMP)")
+    # --- switch MikroTik CRS305 (SNMP) : simple switch depuis le 11/12, plus de VRRP ---
+    rt = await inf.router_status()
+    rh = rt.get("host") or {}
+    if rh:
+        def fl(d, k):
+            try:
+                return float(d.get(k, 0) or 0)
+            except (TypeError, ValueError):
+                return 0.0
+        mt = fl(rh, "mem_total_blocks")
+        ports = sorted((i for i in (rt.get("ifs") or []) if str(i.get("ifname", "")).startswith(("sfp", "ether"))),
+                       key=lambda i: i["ifname"])
+        etat = " · ".join(f"{'🟢' if int(fl(i, 'oper_status')) == 1 else '⚫'} {i['ifname'].replace('sfp-sfpplus', 'sfp')}"
+                          for i in ports)
+        err = sum(fl(i, "in_errors") + fl(i, "out_errors") for i in ports)
+        temp = fl(rh, "cpu_temp")
+        emb.add_field(
+            name="🔀 Switch MikroTik CRS305",
+            value=(f"CPU {fl(rh, 'cpu_load'):.0f} % · {temp:.0f} °C · "
+                   f"RAM {(fl(rh, 'mem_used_blocks') / mt * 100) if mt else 0:.0f} % · "
+                   f"allumé depuis {fmt.humanize_duration(int(fl(rh, 'uptime') / 100))}\n"
+                   f"{etat or 'ports non lus'}" + (f"\n⚠️ {err:.0f} erreurs cumulées sur les ports" if err else "")),
+            inline=False)
+        if temp >= 65:
+            emb.color = fmt.RED
+    else:
+        muettes.append("switch MikroTik (SNMP)")
     emb.set_footer(text=("sources sans données ce cycle : " + ", ".join(muettes) + " · rafraîchi")
-                   if muettes else "rafraîchi")
+                   if muettes else "IPMI · SNMP NAS et MikroTik · rafraîchi")
     return emb, pending
 
 
@@ -643,8 +696,8 @@ async def emb_syno_fiche(bot, h=None):
 
 
 async def emb_reseau(bot, h=None):
-    """Réseau : routeur principal CT140, MikroTik CRS305 en secours VRRP (SNMP), WAN
-    (ping/speedtest), services publics (uptime)."""
+    """Réseau : routeur CT140 (seul routeur, sans secours), WAN Bbox (ping/débit max),
+    services publics (uptime). Le switch MikroTik est dans #materiel."""
     pending = {}
     inf = bot.influx
     rt = await inf.router_status()
@@ -664,8 +717,7 @@ async def emb_reseau(bot, h=None):
     # l'ignore, mais réutiliser son nom pour l'hôte du routeur ferait silencieusement
     # lire le NAS le jour où quelqu'un déplace cette ligne (le rendu, lui, est
     # inchangé : c'était déjà une variable locale avant l'extraction du 2026-08-11).
-    # Depuis le 08/12/2026 le routeur PRINCIPAL est CT140 ; le MikroTik ne fait plus que
-    # secours VRRP. L'afficher seul en « 🟢 Routeur » ne disait rien de l'état réel.
+    # CT140 est le SEUL routeur depuis le 11/12/2026 (MikroTik = switch, dans #materiel).
     ct = next((c for c in await inf.ct_table() if c.get("name") == "routeur"), None)
     if ct and ct["running"]:
         emb.add_field(
@@ -677,33 +729,10 @@ async def emb_reseau(bot, h=None):
         emb.add_field(name="🧭 Routeur principal — CT140",
                       value="🔴 arrêté ou muet (métriques PVE absentes)", inline=False)
         color = fmt.RED
-    rh = rt.get("host") or {}
-    if rh:
-        mt, mu = f(rh, "mem_total_blocks"), f(rh, "mem_used_blocks")
-        mempct = (mu / mt * 100) if mt else 0
-        temp = f(rh, "cpu_temp")
-        # VRRP (SNMP ifOperStatus) : 1 = MAÎTRE (le MikroTik route), 2 = en attente.
-        # vrrp-dns exclu : c'est la VIP d'AdGuard, sans rapport avec le routage.
-        vr = [i for i in (rt.get("ifs") or []) if str(i.get("ifname", "")).startswith("vrrp-gw")
-              or i.get("ifname") == "vrrp-wan"]
-        maitre = sorted(i["ifname"] for i in vr if int(f(i, "oper_status")) == 1)
-        if not vr:
-            role = "⚪ état VRRP non lu"
-        elif maitre:
-            role = f"🟠 **a repris la main** sur {', '.join(maitre)}"
-            color = fmt.RED if color == fmt.RED else fmt.ORANGE
-        else:
-            role = f"🟢 en attente ({len(vr)} VIP en secours)"
-        emb.add_field(
-            name="🛟 MikroTik CRS305 — secours VRRP",
-            value=(f"{role}\nCPU {f(rh, 'cpu_load'):.0f}% · {temp:.0f}°C · "
-                   f"RAM {mempct:.0f}% · uptime {fmt.humanize_duration(int(f(rh, 'uptime') / 100))}"),
-            inline=False)
-        if temp >= 65:
-            color = fmt.RED
-    else:
-        emb.add_field(name="🛟 MikroTik CRS305 — secours VRRP", value="⚠️ pas de données SNMP",
-                      inline=False)
+    # Aucun secours : le VRRP du MikroTik est supprimé (11/12/2026), le MikroTik n'est
+    # qu'un switch (cf. #materiel). R820 / CT140 arrêté = plus d'Internet pour personne.
+    emb.add_field(name="🛟 Secours", value="⚠️ aucun — si le R820 ou CT140 tombe, plus rien ne sort",
+                  inline=False)
     # WAN latence + débit
     inet = [r for r in (wan.get("ping") or []) if r.get("url") in ("1.1.1.1", "8.8.8.8")]
     if inet:
@@ -715,12 +744,18 @@ async def emb_reseau(bot, h=None):
         if loss >= 20:
             color = fmt.RED
     sp = wan.get("speedtest") or {}
+    mx = wan.get("max7d") or {}
     if sp:
-        # Mesure Ookla multi-flux lancée par l hôte : elle traverse CT140 (NAT + nft) jusqu à
-        # Internet -> c est le débit réel que CT140 sait sortir, pas un débit de lien local.
-        emb.add_field(name="⚡ Débit Internet réel via CT140",
-                      value=f"↓ {f(sp, 'down_mbps'):.0f} / ↑ {f(sp, 'up_mbps'):.0f} Mbit/s\n"
-                            f"-# speedtest Ookla toutes les 30 min, ping {f(sp, 'ping_ms'):.0f} ms")
+        # Débit max du WAN = ce que la Bbox laisse passer vers Internet. Mesuré par Ookla
+        # multi-flux depuis l'hôte, à travers CT140 et le port SFP A (enp68s0f0) jusqu'à la
+        # box ; vérifié identique depuis les conteneurs (CT105/CT100 ≈ 7 Gbit/s, 15/12).
+        link = f(sp, "link_mbps")
+        lignes = [f"Max 7 j : **↓ {f(mx, 'down_mbps'):.0f} / ↑ {f(mx, 'up_mbps'):.0f} Mbit/s**" if mx else None,
+                  f"Dernière mesure : ↓ {f(sp, 'down_mbps'):.0f} / ↑ {f(sp, 'up_mbps'):.0f} Mbit/s · ping {f(sp, 'ping_ms'):.0f} ms",
+                  f"Lien SFP serveur ↔ box : {link / 1000:g} Gbit/s" if link else None,
+                  "-# speedtest Ookla toutes les 30 min, de l'hôte à Internet via CT140 et la Bbox"]
+        emb.add_field(name="⚡ Débit Internet (WAN Bbox)",
+                      value="\n".join(l for l in lignes if l), inline=False)
     # services publics (uptime synthétique)
     if vh:
         up, downs = 0, []
@@ -736,7 +771,7 @@ async def emb_reseau(bot, h=None):
         # généralisée (tous les vhosts DOWN) faisait rejeter l'embed entier.
         emb.add_field(name="🔗 Services publics (HTTPS)", value=val[:1024], inline=False)
     emb.color = color
-    emb.set_footer(text="CT140 métriques PVE · MikroTik SNMP · WAN ping/speedtest · uptime synthétique · rafraîchi")
+    emb.set_footer(text="CT140 métriques PVE · WAN ping/speedtest · uptime synthétique · rafraîchi")
     return emb, pending
 
 

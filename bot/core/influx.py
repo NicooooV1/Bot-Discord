@@ -554,7 +554,13 @@ from(bucket:"{self._b}")
             f'from(bucket:"{self._b}") |> range(start:-45m) '
             f'|> filter(fn:(r)=> r._measurement=="wan_speedtest") |> last() '
             f'|> pivot(rowKey:["engine"], columnKey:["_field"], valueColumn:"_value")')
-        return {"ping": ping, "speedtest": sp[0] if sp else {}}
+        # Plafond OBSERVÉ sur 7 j (Ookla seul : les moteurs de repli sous-estiment).
+        mx = await self.aq(
+            f'from(bucket:"{self._b}") |> range(start:-7d) '
+            f'|> filter(fn:(r)=> r._measurement=="wan_speedtest" and r.engine=="ookla" '
+            f'and (r._field=="down_mbps" or r._field=="up_mbps")) |> max() '
+            f'|> pivot(rowKey:["engine"], columnKey:["_field"], valueColumn:"_value")')
+        return {"ping": ping, "speedtest": sp[0] if sp else {}, "max7d": mx[0] if mx else {}}
 
     async def vhost_uptime(self):
         return await self.aq(

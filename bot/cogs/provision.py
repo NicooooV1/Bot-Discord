@@ -53,12 +53,12 @@ SUPER_CHANNELS = [
     ("alertes",       "alertes",       "Alertes proactives (RAID/SMART/IPMI/sauvegardes/thinpool)."),
     ("rapports",      "rapports",      "Rapport quotidien de santé de l'infrastructure."),
     ("journaux_live", "journaux-live", "Flux syslog temps réel (sévérité <= warning)."),
-    ("materiel",      "materiel",      "Matériel : IPMI (conso/ventilos/températures), SMART, RAID."),
+    ("materiel",      "materiel",      "Matériel : R820 (IPMI, SMART, RAID), NAS Synology, switch MikroTik."),
     ("sauvegardes",   "sauvegardes",   "État des sauvegardes PBS par guest."),
     ("stockage",      "stockage",      "Stockage : thinpool, storages Proxmox, remplissage."),
     ("seedbox",       "seedbox",       "Seedbox : ratio, upload, top torrents, VPN, port-forwarding."),
     ("nas",           "nas",           "NAS Synology : capacité, santé disques/SMART, RAID, température."),
-    ("reseau",        "reseau",        "Réseau : routeur CT140 (secours MikroTik), WAN (latence/débit), services publics."),
+    ("reseau",        "reseau",        "Réseau : routeur CT140 (sans secours), WAN Bbox (latence/débit max), services publics."),
     ("services",      "services",      "Santé des services (Postgres/Vaultwarden/mail/*arr…)."),
     ("dns",           "dns",           "DNS maison (AdGuard Home CT125) : requêtes bloquées, bilan horaire."),
 ]
@@ -1319,7 +1319,7 @@ class Provision(commands.Cog):
         # Flux sans aucun cache et il était appelé par les 5 embeds du NAS — 20 requêtes
         # identiques toutes les 2 min. Bonus : les 5 embeds décrivent le même instantané.
         nas_h = None
-        if s.get("nas") or syno_todo:
+        if s.get("nas") or s.get("materiel") or syno_todo:
             try:
                 nas_h = await embeds.nas_health(self.bot)
             except Exception:
