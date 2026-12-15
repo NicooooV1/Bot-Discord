@@ -1,14 +1,13 @@
-"""#vpn — état des VPN WireGuard (R820 wg-vpn / wg-avy + MikroTik CRS305 wg0 en secours).
+"""#vpn — état des VPN WireGuard du R820 (wg-vpn nomades / wg-avy site-à-site Aveyron).
 
 Demande Nico 2026-08-30 : « obtenir les informations VPN sur le bot Discord, un salon dédié :
 état de chaque connexion, ping, latence et utilisation, un maximum d'information ».
 
 CONTEXTE (règle Nico du même jour) : TOUS les VPN se terminent en priorité sur le WireGuard
 du R820 (`wg-vpn` udp/39671 pour les pairs nomades Pierre + PC de Nico, `wg-avy` udp/39672
-pour le site-à-site Aveyron). Le MikroTik CRS305 (`wg0`, MÊME clé) ne prend le relais que si
-le R820 est injoignable : son netwatch désactive alors le dst-nat udp/39671 et active le pair
-« Hub Aveyron ». Ce cog rend ce mode visible (« primaire » / « secours ») et alerte sur la
-bascule.
+pour le site-à-site Aveyron). Depuis le 13/12/2026, le VPN du MikroTik (wg0 + bascule
+netwatch) est SUPPRIMÉ : le R820 est le SEUL point d'entrée, il n'y a plus de « secours ».
+Le MikroTik n'est plus lu que pour l'IP WAN (`/ip cloud`).
 
 CE QUE FAIT CE COG
   - toutes les `VPN_POLL_SECONDS` (60 s), exécute `VPN_STATUS_CMD` (= `/usr/local/sbin/vpn-status`)
@@ -18,13 +17,10 @@ CE QUE FAIT CE COG
     `106.fw` n'autorise d'ailleurs pas 10.3.0.1) ;
   - tient à jour UN message épinglé dans #vpn (🔒 Lock R820, décision finale Nico 2026-08-30) : mode, chaque pair (connecté /
     dernier handshake / jamais vu), endpoint, ping min/moy/max + perte, volumes rx/tx cumulés
-    et débit instantané (delta entre deux relevés), hub Aveyron, MikroTik (netwatch, dst-nat,
-    route, pairs wg0 avec leurs compteurs), IP WAN et cohérence DNS `nicov1.fr` ;
+    et débit instantané (delta entre deux relevés), hub Aveyron, IP WAN et cohérence DNS `nicov1.fr` ;
   - poste dans #logs-vpn (🔒 Lock R820 — le VPN est un service du R820) un ÉVÉNEMENT à chaque transition : pair qui se connecte / dont le
-    handshake devient ancien, changement d'endpoint, bascule primaire↔secours, MikroTik
-    (in)joignable, hub Aveyron (dé)connecté, DNS ≠ WAN ;
-  - relaie dans #alertes (edge-trigger + snooze) : bascule en mode secours, hub Aveyron sans
-    handshake récent, MikroTik injoignable, DNS public ≠ IP WAN ;
+    handshake devient ancien, changement d'endpoint, wg-vpn absent, hub Aveyron (dé)connecté, DNS ≠ WAN ;
+  - relaie dans #alertes (edge-trigger + snooze) : hub Aveyron sans handshake récent, DNS public ≠ IP WAN ;
   - `/vpn` : le même tableau à la demande (éphémère).
 
 CE QUE CE COG NE FAIT PAS
@@ -38,8 +34,6 @@ CE QUE CE COG NE FAIT PAS
 PIÈGES CONNUS
   - le dump `wg` contient la clé privée en 1re colonne de la ligne d'interface : `vpn-status`
     ne la lit jamais (il n'exporte que 8 caractères de clé publique) ;
-  - les rx/tx du MikroTik sont déjà humanisés (« 25.4KiB ») et remis à zéro au reboot du
-    routeur : on les affiche tels quels avec l'uptime, sans calculer de débit dessus ;
   - après `systemctl restart wg-quick@wg-vpn`, tous les compteurs R820 retombent à 0 : le
     débit calculé serait négatif → ignoré (delta < 0 = « compteurs réinitialisés »).
 """
@@ -162,11 +156,8 @@ def alerts_from(data):
     """Niveaux d'alerte (#alertes) déduits d'un relevé : clé -> 'warn' | 'crit' | None."""
     if not data:
         return {}
-    mt = data.get("mikrotik") or {}
     hub = next(iter(peers(data, "wg-avy")), None)
     return {
-        "vpn_failover": "warn" if mode_of(data) == "secours" else None,
-        "vpn_mikrotik": "warn" if not mt.get("reachable") else None,
         "vpn_avy_down": "crit" if (hub is None or not hub.get("connected")) else None,
         "vpn_dns_wan": "warn" if data.get("dns_matches_wan") is False else None,
     }
@@ -174,8 +165,7 @@ def alerts_from(data):
 
 def snapshot(data):
     """Résumé persistable servant à détecter les transitions (événements #vpn)."""
-    snap = {"mode": mode_of(data), "mt": bool((data.get("mikrotik") or {}).get("reachable")),
-            "dns_ok": data.get("dns_matches_wan"), "peers": {}}
+    snap = {"mode": mode_of(data), "dns_ok": data.get("dns_matches_wan"), "peers": {}}
     for i in IFACES:
         for p in peers(data, i):
             snap["peers"][peer_key(i, p)] = {"on": bool(p.get("connected")), "endpoint": p.get("endpoint"),
@@ -189,14 +179,10 @@ def events(prev, cur):
         return []
     out = []
     if prev.get("mode") != cur.get("mode"):
-        if cur["mode"] == "secours":
-            out.append("🟠 **Bascule** : le R820 ne répond plus au MikroTik → **wg0 du MikroTik prend le relais** (nomades + Aveyron).")
-        elif cur["mode"] == "primaire":
-            out.append("🟢 **Retour au mode primaire** : le WireGuard du R820 redevient le point d'entrée.")
+        if cur["mode"] == "primaire":
+            out.append("🟢 `wg-vpn` de nouveau présent sur le R820.")
         else:
-            out.append(f"⚪ Mode VPN indéterminé (MikroTik non lu) — précédent : {prev.get('mode')}.")
-    if prev.get("mt") != cur.get("mt"):
-        out.append("🟢 MikroTik de nouveau lisible en SSH." if cur["mt"] else "🔴 MikroTik **injoignable en SSH** depuis l'hyperviseur (l'état de secours n'est plus observable).")
+            out.append("🔴 `wg-vpn` **absent** sur le R820 : plus de VPN nomade (pas de secours).")
     if prev.get("dns_ok") is not False and cur.get("dns_ok") is False:
         out.append("⚠️ `nicov1.fr` (DNS public) ≠ IP WAN de la Bbox : les clients nomades ne trouveront plus le serveur.")
     elif prev.get("dns_ok") is False and cur.get("dns_ok"):
@@ -221,10 +207,8 @@ def build_embed(data, rate_map, *, poll_s, stale=None):
     mode = mode_of(data)
     if mode == "primaire":
         color, mt_txt = fmt.GREEN, "🟢 **PRIMAIRE** — les VPN se terminent sur le R820 (`wg-vpn`/`wg-avy`), le routeur CT140 relaie udp/39671."
-    elif mode == "secours":
-        color, mt_txt = fmt.ORANGE, "🟠 **SECOURS** — le MikroTik a pris le relais sur `wg0` (R820 vu injoignable par son netwatch)."
     else:
-        color, mt_txt = fmt.GREY, "⚪ mode **indéterminé** (MikroTik non lu)."
+        color, mt_txt = fmt.GREY, "⚪ mode **indéterminé** (`wg-vpn` absent sur le R820)."
     emb = discord.Embed(title=f"🛡️ VPN WireGuard — mode {mode.upper()}", color=color)
     mt = data.get("mikrotik") or {}
     lines = [mt_txt]
@@ -249,40 +233,12 @@ def build_embed(data, rate_map, *, poll_s, stale=None):
         emb.add_field(name=f"{port_lbl} {sec.get('label', iface)} — `{iface}` udp/{sec.get('listen_port')} · {n_on}/{len(sec.get('peers') or [])} connecté(s)",
                       value=("\n".join(rows) or "aucun pair")[:1024], inline=False)
 
-    if mt.get("reachable"):
-        rows = [f"netwatch R820 : **{_safe(mt.get('netwatch_status') or '?', 10)}** · dst-nat → R820 : {'✅ actif' if mt.get('dstnat_enabled') else '⛔ désactivé'}"
-                f" · route 10.3.99.0/24 via **{_safe(mt.get('route_vpn_via') or '?', 6)}** · pair Hub Aveyron : {'▶️ actif' if mt.get('hub_peer_enabled') else '⏸️ inactif (normal)'}"]
-        rows.append(f"uptime routeur {_safe(mt.get('uptime') or '?', 16)} · paquets udp/39671 reçus par wg0 depuis le boot : {mt.get('wg0_input_packets') if mt.get('wg0_input_packets') is not None else '?'}")
-        for p in mt.get("wg0_peers") or []:
-            st = "⏸️" if p.get("disabled") else ("🟢" if p.get("last_handshake") and _mt_recent(p["last_handshake"]) else ("🟠" if p.get("last_handshake") else "⚪"))
-            bits = [f"{st} **{_safe(p.get('name'), 24)}**"]
-            bits.append(f"handshake il y a {_safe(p['last_handshake'], 12)}" if p.get("last_handshake") else "jamais vu depuis le boot")
-            if p.get("endpoint"):
-                bits.append(f"endpoint `{_safe(p['endpoint'], 40)}`")
-            if p.get("rx") is not None:
-                bits.append(f"↓ {_safe(p['rx'], 12)} ↑ {_safe(p.get('tx'), 12)}")
-            rows.append(" · ".join(bits))
-        emb.add_field(name="📡 MikroTik CRS305 — `wg0` (secours, même clé)", value="\n".join(rows)[:1024], inline=False)
-    else:
-        emb.add_field(name="📡 MikroTik CRS305 — `wg0` (secours)",
-                      value=f"🔴 non lu : {_safe(mt.get('error') or 'injoignable', 60)}", inline=False)
     ts = data.get("ts")
     when = time.strftime("%H:%M:%S", time.localtime(ts)) if ts else "?"
     emb.set_footer(text=f"Relevé {when} en {data.get('duration_s', '?')} s · toutes les {poll_s} s via SSH hyperviseur (vpn-status) · "
-                        f"MikroTik lu depuis l'hyperviseur · ping = 3 échos depuis le R820 · « connecté » = handshake < {CONNECTED_S} s")
+                        f"ping = 3 échos depuis le R820 · « connecté » = handshake < {CONNECTED_S} s")
     return emb
 
-
-def _mt_recent(s):
-    """'16s' / '4m18s' / '22h44m' -> True si < CONNECTED_S."""
-    total, num = 0, ""
-    for ch in str(s):
-        if ch.isdigit():
-            num += ch
-        elif ch in "dhms" and num:
-            total += int(num) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[ch]
-            num = ""
-    return total < CONNECTED_S
 
 
 # ============================================================ cog
@@ -382,7 +338,7 @@ class Vpn(commands.Cog):
         return await self._managed_channel(
             "vpn", "vpn_msg", channels.lock_category,
             "🛡️ VPN WireGuard : tableau épinglé (pairs nomades wg-vpn, site-à-site Aveyron wg-avy, "
-            "secours MikroTik wg0). Événements dans #logs-vpn. Lecture seule.",
+            "R820 seul). Événements dans #logs-vpn. Lecture seule.",
             "état des VPN")
 
     async def _logs_channel(self):
@@ -395,7 +351,7 @@ class Vpn(commands.Cog):
         return await self._managed_channel(
             "logs-vpn", "vpn_logs", channels.lock_category,
             "🛡️ Événements VPN WireGuard : connexions / fins de session des pairs, changements "
-            "d'endpoint, bascule R820 ↔ MikroTik, MikroTik injoignable, DNS ≠ WAN. Tableau dans #vpn.",
+            "d'endpoint, wg-vpn absent, DNS ≠ WAN. Tableau dans #vpn.",
             "endpoints publics des pairs VPN")
 
     async def _publish(self, data, rate_map, stale=None):
@@ -447,12 +403,6 @@ class Vpn(commands.Cog):
             self._alerts.clear(key)
 
     ALERT_TEXT = {
-        "vpn_failover": ("🟠 VPN en mode SECOURS (MikroTik)",
-                         "Le netwatch du MikroTik ne voit plus le R820 : `wg0` a pris le relais pour les "
-                         "nomades ET le site-à-site Aveyron. Les clients ne voient rien, mais le R820 est à vérifier."),
-        "vpn_mikrotik": ("🔴 MikroTik injoignable en SSH",
-                         "`vpn-status` (hyperviseur) n'a pas pu lire le CRS305 : le mode primaire/secours "
-                         "n'est plus observable. Les tunnels R820 restent lus."),
         "vpn_avy_down": ("🔴 Site-à-site Aveyron sans handshake récent",
                          f"`wg-avy` n'a pas de handshake depuis plus de {CONNECTED_S} s avec le hub 82.66.8.226 : "
                          "supervision Aveyron, NFS média et bot multi-cluster impactés."),
@@ -488,7 +438,7 @@ class Vpn(commands.Cog):
         await self.bot.wait_until_ready()
 
     # ------------------------------------------------------------ commande
-    @app_commands.command(name="vpn", description="État des VPN WireGuard (R820 prioritaire, MikroTik en secours).")
+    @app_commands.command(name="vpn", description="État des VPN WireGuard du R820.")
     @admin_check(require_admin_channel=False, cap="services")
     async def vpn_cmd(self, itx: discord.Interaction):
         if not self.bot.cfg.vpn_enabled:

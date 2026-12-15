@@ -46,12 +46,6 @@ SAMPLE = {
 }
 
 
-def _secours(d):
-    d = copy.deepcopy(d)
-    d["mode"] = "secours"
-    d["mikrotik"].update({"dstnat_enabled": False, "route_vpn_via": "wg0", "hub_peer_enabled": True, "netwatch_status": "down"})
-    return d
-
 
 class TestParse(unittest.TestCase):
     def test_vide_ou_illisible_donne_none(self):
@@ -96,12 +90,6 @@ class TestEtatPair(unittest.TestCase):
         self.assertNotIn("`@everyone", line)
         self.assertNotIn("\nrm", line)
 
-    def test_mt_recent(self):
-        self.assertTrue(v._mt_recent("16s"))
-        self.assertTrue(v._mt_recent("2m59s"))
-        self.assertFalse(v._mt_recent("4m18s"))
-        self.assertFalse(v._mt_recent("22h44m"))
-
 
 class TestDebits(unittest.TestCase):
     def test_pas_de_precedent(self):
@@ -130,20 +118,17 @@ class TestAlertes(unittest.TestCase):
     def test_nominal_aucune_alerte(self):
         self.assertEqual(set(v.alerts_from(SAMPLE).values()), {None})
 
-    def test_secours(self):
-        self.assertEqual(v.alerts_from(_secours(SAMPLE))["vpn_failover"], "warn")
-
     def test_hub_sans_handshake_est_critique(self):
         d = copy.deepcopy(SAMPLE)
         d["wg-avy"]["peers"][0].update({"connected": False, "handshake_age_s": 900})
         self.assertEqual(v.alerts_from(d)["vpn_avy_down"], "crit")
 
-    def test_mikrotik_injoignable_et_dns(self):
+    def test_mikrotik_injoignable_n_alerte_plus_et_dns(self):
         d = copy.deepcopy(SAMPLE)
         d["mikrotik"] = {"reachable": False, "error": "SSH MikroTik KO"}
         d["dns_matches_wan"] = False
         a = v.alerts_from(d)
-        self.assertEqual(a["vpn_mikrotik"], "warn")
+        self.assertEqual(set(a), {"vpn_avy_down", "vpn_dns_wan"})  # VPN MikroTik supprimé le 13/12
         self.assertEqual(a["vpn_dns_wan"], "warn")
 
     def test_dns_inconnu_n_alerte_pas(self):
@@ -171,10 +156,12 @@ class TestEvenements(unittest.TestCase):
         self.assertTrue(any("pierre-mac" in e and "connecté" in e and "1.2.3.4:5" in e for e in ev))
         self.assertTrue(any("nico-pc2" in e and "plus de handshake" in e for e in ev))
 
-    def test_bascule_et_retour(self):
-        p, s = v.snapshot(SAMPLE), v.snapshot(_secours(SAMPLE))
-        self.assertTrue(any("relais" in e for e in v.events(p, s)))
-        self.assertTrue(any("primaire" in e for e in v.events(s, p)))
+    def test_wg_vpn_absent_et_retour(self):
+        d = copy.deepcopy(SAMPLE)
+        d["mode"] = "inconnu"
+        p, s = v.snapshot(SAMPLE), v.snapshot(d)
+        self.assertTrue(any("absent" in e for e in v.events(p, s)))
+        self.assertTrue(any("de nouveau présent" in e for e in v.events(s, p)))
 
     def test_changement_endpoint(self):
         after = copy.deepcopy(SAMPLE)
@@ -196,17 +183,13 @@ class TestEmbed(unittest.TestCase):
         self.assertIn("PRIMAIRE", emb.title)
         self.assertEqual(emb.color.value, v.fmt.GREEN)
         names = [f.name for f in emb.fields]
-        self.assertEqual(len(names), 3)
+        self.assertEqual(len(names), 2)
         self.assertTrue(any("wg-vpn" in n and "1/3" in n for n in names))
         self.assertTrue(any("wg-avy" in n and "1/1" in n for n in names))
-        self.assertTrue(any("MikroTik" in n for n in names))
+        blob = emb.title + emb.description + emb.footer.text + "".join(f.name + f.value for f in emb.fields)
+        self.assertNotIn("MikroTik", blob)
+        self.assertNotIn("secours", blob.lower())
         self.assertIn("5.48.38.244", emb.description)
-
-    def test_secours_orange(self):
-        emb = v.build_embed(_secours(SAMPLE), {}, poll_s=60)
-        self.assertIn("SECOURS", emb.title)
-        self.assertEqual(emb.color.value, v.fmt.ORANGE)
-        self.assertIn("désactivé", emb.fields[2].value)
 
     def test_lecture_impossible_garde_le_dernier_etat(self):
         emb = v.build_embed(SAMPLE, {}, poll_s=60, stale=(300, "SSH hyperviseur : timeout"))
@@ -219,7 +202,7 @@ class TestEmbed(unittest.TestCase):
         d["mode"] = "inconnu"
         emb = v.build_embed(d, {}, poll_s=60)
         self.assertIn("INCONNU", emb.title)
-        self.assertIn("non lu", emb.fields[2].value)
+        self.assertIn("absent", emb.description)
 
     def test_tailles_discord(self):
         emb = v.build_embed(SAMPLE, {}, poll_s=60)
