@@ -64,7 +64,7 @@ class Backups(commands.Cog):
         if bot.influx.enabled:
             summ = await bot.influx.backup_summary()
             if summ:
-                emb.add_field(name="Plus ancienne",
+                emb.add_field(name="Dernière sauvegarde la plus ancienne",
                               value=fmt.humanize_duration(summ.get("oldest_age_seconds")), inline=True)
                 nob = int(summ.get("guests_without_backup") or 0)
                 emb.add_field(name="Sans sauvegarde", value=str(nob), inline=True)

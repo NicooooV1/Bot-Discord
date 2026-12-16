@@ -107,11 +107,12 @@ async def emb_materiel(bot, h=None):
         if cpu_now:
             lignes.append(f"CPU moyenne : **{sum(cpu_now) / len(cpu_now):.1f}**")
         emb.add_field(name="🌡️ Températures (°C)", value="\n".join(lignes)[:1024] or "—")
-        if mx >= 40:
-            emb.color = fmt.RED if mx >= 60 else fmt.YELLOW
+        # 16/12 : 40/60 °C restait allumé en permanence (CPU ~55 °C au repos) ; seuils estimés, à comparer à l’iDRAC.
+        if mx >= 65:
+            emb.color = fmt.RED if mx >= 75 else fmt.YELLOW
         _p = bot.state.get("prov_prev_mat_temp")
         emb.add_field(name="Δ temp max (depuis refresh)",
-                      value=f"**{hot}** {mx:.0f}°C{_pdelta(mx, _p, '°C')} · seuils ⚠️≥40 / 🔥≥60",
+                      value=f"**{hot}** {mx:.0f}°C{_pdelta(mx, _p, '°C')} · seuils ⚠️≥65 / 🔥≥75",
                       inline=False)
         pending["prov_prev_mat_temp"] = mx
     else:
@@ -121,10 +122,11 @@ async def emb_materiel(bot, h=None):
         emb.add_field(name="🧠 Processeurs (°C)", value=_cpu_field(cpus), inline=False)
     else:
         muettes.append("températures CPU")
+    disks, gd = [], 0
     ctrl, summ = await inf.raid()
     if summ:
         disks = await inf.raid_disks()
-        gd = max((int(d.get("grown_defects", 0) or 0) for d in disks), default=0)
+        gd, gslot = max(((int(d.get("grown_defects", 0) or 0), d.get("slot")) for d in disks), default=(0, None))
         # 2026-08-20 : `ctrl` absent = l'état du contrôleur n'a PAS été lu. Avant, le
         # texte affichait « ⚠️ dégradé » (alors que la couleur, elle, ne passait rouge
         # que sur un ctrl présent) — on ne dit ni dégradé ni optimal, on dit inconnu.
@@ -135,7 +137,7 @@ async def emb_materiel(bot, h=None):
         emb.add_field(
             name="RAID",
             value=(f"{int(summ.get('disks_online', 0))}/{int(summ.get('disks_total', 0))} online"
-                   + etat + f" · grown max {gd}"))
+                   + etat + (f" · ⚠️ secteurs réalloués max {gd} (slot {gslot})" if gd else " · 0 secteur réalloué")))
         if ctrl and not ctrl.get("vd_optimal"):
             emb.color = fmt.RED
     else:
@@ -145,7 +147,7 @@ async def emb_materiel(bot, h=None):
         bad = [d for d, h in health if not bool(h)]
         emb.add_field(name="SMART",
                       value=(f"{len(health) - len(bad)}/{len(health)} sains"
-                             + (f" · ❌ {bad}" if bad else " ✅"))[:1024])
+                             + (f" · ❌ {bad}" if bad else (" ⚠️ (voir RAID)" if disks and gd else " ✅")))[:1024])
         if bad:
             emb.color = fmt.RED
     else:
@@ -217,7 +219,7 @@ async def emb_sauvegardes(bot, h=None):
     ages = await inf.backup_ages() or []
     if summ:
         nob = int(summ.get("guests_without_backup", 0))
-        emb.add_field(name="Plus ancienne",
+        emb.add_field(name="Dernière sauvegarde la plus ancienne",
                       value=fmt.humanize_duration(summ.get("oldest_age_seconds")))
         emb.add_field(name="Sans sauvegarde",
                       value=(f"{nob} / {len(ages)} guests" if ages else str(nob)))
