@@ -1,0 +1,84 @@
+"""Tests du cog `pc` — fonctions PURES, sans réseau ni Discord.
+
+POURQUOI : Nico veut que le message dise clairement quand le PC est éteint ET garde les
+dernières infos datées ; un PC injoignable ne doit pas être affiché « éteint » ; une carte
+réseau retombée en PCIe x1 (vécu le 2026-12-18 : 3 Gb/s au lieu de 10) et la RAM sans EXPO
+doivent sauter aux yeux.
+"""
+import copy
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from bot.cogs import pc  # noqa: E402
+
+# Relevé réel du PC (2026-12-18, après passage de la X520 en slot x4).
+DERNIER = json.loads(r'''{"v": 1, "ts": 1797629865, "os": {"nom": "Microsoft Windows 11 Professionnel", "version": "26H2 build 26300.10253", "boot": 1797628121, "host": "ORDI-NICO"}, "carte": {"modele": "Micro-Star International Co., Ltd. X670E GAMING PLUS WIFI (MS-7E16)", "bios": "1.30", "bios_date": "2024-02-06"}, "cpu": {"nom": "AMD Ryzen 7 7800X3D 8-Core Processor", "coeurs": 8, "threads": 16, "charge": 2, "virt": true}, "ram": {"total_o": 67839795200, "libre_o": 51744608256, "barrettes": [{"ref": "KF560C36-32", "o": 34359738368, "conf": 4800, "max": 4800}, {"ref": "KF560C36-32", "o": 34359738368, "conf": 4800, "max": 4800}]}, "gpu": {"nom": "NVIDIA GeForce RTX 4070 Ti SUPER", "temp": "49.68", "charge": "4", "mem_mo": "1399", "mem_tot_mo": "16376", "watts": "51.23", "pilote": "621.47", "ventilo": "0"}, "disques": [{"nom": "CT1000P3PSSD8", "firmware": "P9CR413", "o": 1000204886016, "sante": "Healthy", "temp": 40, "usure": 0, "heures": null, "err_lecture": null}, {"nom": "CT2000P3PSSD8", "firmware": "P9CR40D", "o": 2000398934016, "sante": "Healthy", "temp": 38, "usure": 0, "heures": null, "err_lecture": null}], "volumes": [{"lettre": "C", "nom": "Principal", "o": 999003516928, "libre_o": 490986700800}, {"lettre": "D", "nom": "Jeux", "o": 2000397791232, "libre_o": 1423037067264}], "reseau": {"nom": "Ethernet 2", "carte": "Intel(R) Ethernet Server Adapter X520-1", "vitesse": "10 Gbps", "ip": "10.3.10.10", "mac": "C4-62-37-09-92-CD", "pcie_vitesse": "5.0 GT/s", "pcie_lignes": 4, "pilote": "4.0.217.0", "rx_o": 78002089523, "tx_o": 18531623582, "rx_err": 0, "rx_rejet": 0, "tx_err": 0}, "ping": {"10.3.10.1": {"perdus": 0, "moy": 0.4, "max": 2}, "1.1.1.1": {"perdus": 0, "moy": 6.6, "max": 8}}, "maj": {"ts": 1797629795, "windows": ["Mise à jour de la sélection disjointe pour Microsoft Defender Antivirus – 2267602 Ko (version 1.467.63.0) – Canal actuel (large)"], "redemarrage": false, "logiciels": ["Epic Games Launcher", "Google Play Games", "Logitech G HUB", "TeamSpeak", "WinRAR 7.13 (64-bit)", "WireGuard"]}}''')
+NOW = DERNIER["ts"] + 3600
+PORT_C = {"rx_discards": 12, "rx_pause_frames": 3, "vitesse": "10000Mb/s", "lien": True}
+
+
+def res(etat, dernier=DERNIER):
+    return {"etat": etat, "ts": NOW, "dernier": dernier, "dernier_ts": dernier and dernier["ts"],
+            "erreur": None if etat == "allume" else "timed out", "port_c": PORT_C}
+
+
+def texte(emb):
+    return emb.title + "\n" + emb.description + "\n" + "\n".join(f.name + " " + f.value for f in emb.fields)
+
+
+class TestPc(unittest.TestCase):
+    def test_parse(self):
+        self.assertIsNone(pc.parse(""))
+        self.assertIsNone(pc.parse("pas du json"))
+        self.assertIsNone(pc.parse('{"etat": "autre"}'))
+        self.assertEqual(pc.parse("bruit\n" + json.dumps(res("eteint")))["etat"], "eteint")
+
+    def test_vitesse_prevue(self):
+        self.assertEqual(pc.vitesse_prevue("KF560C36-32"), 6000)
+        self.assertEqual(pc.vitesse_prevue("KF548C38-16"), 4800)
+        self.assertIsNone(pc.vitesse_prevue("CMK32GX5M2B5600C36"))
+
+    def test_eteint_dit_eteint_et_garde_les_infos(self):
+        for quoi in ("materiel", "reseau"):
+            e = pc.build(res("eteint"), quoi, now=NOW)
+            self.assertIn("éteint", e.title)
+            self.assertEqual(e.color.value, pc.fmt.GREY)
+            self.assertIn("dernier relevé", e.description)
+            self.assertIn(f"<t:{DERNIER['ts']}:f>", e.description)
+            self.assertTrue(e.fields, quoi)
+        self.assertIn("RTX 4070", texte(pc.build(res("eteint"), "materiel", now=NOW)))
+        self.assertIn("X520", texte(pc.build(res("eteint"), "reseau", now=NOW)))
+
+    def test_injoignable_pas_eteint(self):
+        e = pc.build(res("injoignable"), "materiel", now=NOW)
+        self.assertIn("injoignable", e.title)
+        self.assertNotIn("éteint", e.title)
+
+    def test_jamais_releve(self):
+        e = pc.build(res("eteint", dernier=None), "materiel", now=NOW)
+        self.assertIn("Aucun relevé réussi", e.description)
+
+    def test_alertes(self):
+        d = copy.deepcopy(DERNIER)
+        d["reseau"]["pcie_lignes"] = 1
+        self.assertTrue(any("x1" in a for a in pc.alertes_reseau(d)))
+        self.assertFalse(pc.alertes_reseau(DERNIER) and any("PCIe" in a for a in pc.alertes_reseau(DERNIER)))
+        self.assertTrue(any("EXPO" in a for a in pc.alertes_materiel(DERNIER)))  # 4800 au lieu de 6000
+        d["ram"]["barrettes"] = [dict(b, conf=6000) for b in d["ram"]["barrettes"]]
+        self.assertFalse(any("EXPO" in a for a in pc.alertes_materiel(d)))
+
+    def test_stale_et_limites(self):
+        e = pc.build(res("allume"), "materiel", now=NOW, stale=(600, "boom `x`"))
+        self.assertIn("Relevé impossible", e.description)
+        self.assertNotIn("`x`", e.description)
+        for f in e.fields:
+            self.assertLessEqual(len(f.value), 1024)
+        self.assertLessEqual(len(texte(e)), 6000)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,300 @@
+"""PC de Nico (Windows, 10.3.10.10, port C de la carte 10G) dans #materiel et #reseau.
+
+Demande Nico 2026-12-18 : « que le bot discord puisse récupérer les infos [du PC] … lorsque
+le pc est éteint, notifier qu'il est éteint mais noter les dernières informations collectées
+sur le message ».
+
+CE QUE FAIT CE COG
+  - toutes les `PC_POLL_SECONDS` (120 s), exécute `PC_STATUS_CMD` (= `/usr/local/sbin/pc-status`)
+    SUR L'HYPERVISEUR par `run_readonly` (même voie que vpn-status). Le script y joint le PC
+    avec une clé SSH DÉDIÉE que Windows limite (command=) à un script de lecture seule ;
+  - tient à jour UN message épinglé « 🖥️ PC de Nico » dans #materiel (système, CPU, RAM, GPU,
+    SSD, mises à jour) et UN dans #reseau (carte X520, lien PCIe, ping, port C du R820), à côté
+    du message épinglé du R820 (stockage séparé : state["pc_msgs"], jamais prov["pins"]) ;
+  - PC éteint : le message le DIT (titre « ⚫ éteint », gris) et garde les DERNIÈRES infos
+    relevées, datées. Le dernier relevé est conservé sur l'hôte (/var/lib/pc-status/dernier.json),
+    il survit donc aux redémarrages du bot.
+
+CE QU'IL NE FAIT PAS
+  - aucune action sur le PC, aucun bouton ;
+  - un échec bot → hyperviseur n'est PAS « PC éteint » : le message garde le dernier état
+    affiché avec la mention « relevé impossible » (règle « le bot réel dans ses mots ») ;
+  - pas d'alerte #alertes : c'est un poste de travail, éteint la plupart du temps la nuit.
+"""
+import json
+import logging
+import re
+import time
+
+from discord.ext import commands, tasks
+import discord
+
+from ..core import format as fmt
+from ..core.nodeshell import run_readonly
+from ..core.ui import pin_edit
+
+log = logging.getLogger("discord-bot.pc")
+
+TITRE = "🖥️ PC de Nico"
+
+
+# ============================================================ fonctions pures (testées)
+def _s(x, n=60):
+    """Texte venu du PC : pas de backtick ni de saut de ligne, borné."""
+    x = str(x if x is not None else "").replace("`", "'").replace("\n", " ").replace("\r", "").strip()
+    return x if len(x) <= n else x[: n - 1] + "…"
+
+
+def parse(raw):
+    """Sortie de `pc-status` -> dict, ou None si vide/illisible."""
+    if not raw or not raw.strip():
+        return None
+    try:
+        d = json.loads(raw.strip().splitlines()[-1])
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or d.get("etat") not in ("allume", "eteint", "injoignable"):
+        return None
+    return d
+
+
+def _num(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def vitesse_prevue(ref):
+    """Vitesse nominale d'une barrette Kingston FURY d'après sa référence (KF560C36… = 6000 MT/s).
+    Windows ne la donne pas (Speed = vitesse JEDEC) ; None si la référence n'est pas reconnue."""
+    m = re.match(r"KF5(\d\d)", ref or "")
+    return int(m.group(1)) * 100 if m else None
+
+
+def _quand(ts, now):
+    if not ts:
+        return "jamais"
+    return f"<t:{int(ts)}:f> (il y a {fmt.humanize_duration(now - int(ts))})"
+
+
+def entete(res, now, stale=None):
+    """(titre, couleur, description) selon l'état ; `stale` = (âge s, erreur) si bot → hôte KO."""
+    etat, d = res.get("etat"), res.get("dernier")
+    if etat == "allume":
+        titre, coul, desc = f"{TITRE} — 🟢 allumé", fmt.GREEN, f"Relevé {_quand(res.get('ts'), now)}."
+    elif etat == "eteint":
+        titre, coul = f"{TITRE} — ⚫ éteint", fmt.GREY
+        desc = ("**Le PC est éteint** (ni ping ni SSH).\n"
+                f"Infos ci-dessous = **dernier relevé**, {_quand(res.get('dernier_ts'), now)}.")
+    else:
+        titre, coul = f"{TITRE} — 🟠 injoignable", fmt.ORANGE
+        desc = ("Le PC répond au ping mais le relevé SSH échoue "
+                f"(`{_s(res.get('erreur'), 120)}`).\n"
+                f"Infos ci-dessous = **dernier relevé**, {_quand(res.get('dernier_ts'), now)}.")
+    if not d:
+        desc += "\nAucun relevé réussi pour l'instant."
+    if stale:
+        desc += (f"\n⚠️ Relevé impossible depuis {fmt.humanize_duration(stale[0])} "
+                 f"(bot → hyperviseur : `{_s(stale[1], 100)}`) : état d'avant affiché.")
+    return titre, coul, desc
+
+
+def alertes_materiel(d):
+    out = []
+    for b in (d.get("ram") or {}).get("barrettes") or []:
+        p = vitesse_prevue(b.get("ref"))
+        if p and b.get("conf") and int(b["conf"]) < p:
+            out.append(f"RAM à {b['conf']} MT/s au lieu de {p} (profil EXPO désactivé dans le BIOS ?)")
+            break
+    if (d.get("cpu") or {}).get("virt") is False:
+        out.append("Virtualisation (SVM) désactivée dans le BIOS")
+    for k in d.get("disques") or []:
+        if k.get("sante") not in (None, "Healthy"):
+            out.append(f"SSD {_s(k.get('nom'), 30)} : santé {_s(k.get('sante'), 20)}")
+    if (d.get("maj") or {}).get("redemarrage"):
+        out.append("Redémarrage en attente (Windows Update)")
+    return out
+
+
+def alertes_reseau(d):
+    out = []
+    r = d.get("reseau") or {}
+    if r.get("pcie_lignes") is not None and int(r["pcie_lignes"]) < 4:
+        out.append(f"Carte réseau en PCIe x{r['pcie_lignes']} : débit plafonné vers 3 Gb/s (slot du bas = x4)")
+    if r.get("vitesse") and "10 Gbps" not in str(r["vitesse"]):
+        out.append(f"Lien à {_s(r['vitesse'], 20)} au lieu de 10 Gb/s")
+    for h, p in (d.get("ping") or {}).items():
+        if p.get("perdus"):
+            out.append(f"{p['perdus']}/5 pings perdus vers {h}")
+    return out
+
+
+def champs_materiel(d):
+    """[(nom, valeur, inline)] du relevé `d` pour #materiel."""
+    f = []
+    o, c = d.get("os") or {}, d.get("carte") or {}
+    boot = o.get("boot")
+    f.append(("Système", f"{_s(o.get('nom'))}\n{_s(o.get('version'))}\n"
+              f"BIOS **{_s(c.get('bios'), 20)}** du {_s(c.get('bios_date'), 12)}"
+              + (f"\nDémarré <t:{int(boot)}:R>" if boot else ""), True))
+    cpu = d.get("cpu") or {}
+    f.append(("Processeur", f"{_s(cpu.get('nom'))}\n{cpu.get('coeurs', '?')} cœurs / {cpu.get('threads', '?')} threads\n"
+              f"Charge {cpu.get('charge', '?')} % · SVM {'✅' if cpu.get('virt') else '❌'}\n"
+              "Température : non lisible sous Windows sans outil", True))
+    ram = d.get("ram") or {}
+    tot, libre = ram.get("total_o"), ram.get("libre_o")
+    lignes = []
+    if tot and libre is not None:
+        lignes.append(f"{fmt.humanize_bytes(tot - libre)} / {fmt.humanize_bytes(tot)} ({fmt.pct_of(tot - libre, tot)})")
+    for b in ram.get("barrettes") or []:
+        p = vitesse_prevue(b.get("ref"))
+        lignes.append(f"{_s(b.get('ref'), 24)} {fmt.humanize_bytes(b.get('o'))} : {b.get('conf', '?')} MT/s"
+                      + (f" (prévue {p})" if p else ""))
+    f.append(("Mémoire", "\n".join(lignes) or "—", True))
+    g = d.get("gpu")
+    if g:
+        mem = f"{_num(g.get('mem_mo')) or 0:.0f}/{_num(g.get('mem_tot_mo')) or 0:.0f} Mo"
+        f.append(("Carte graphique", f"{_s(g.get('nom'))}\n{_num(g.get('temp')) or 0:.0f} °C · charge {_s(g.get('charge'), 5)} % · "
+                  f"{_num(g.get('watts')) or 0:.0f} W\nVRAM {mem} · pilote {_s(g.get('pilote'), 12)}", True))
+    dl = []
+    for k in d.get("disques") or []:
+        sante = "✅" if k.get("sante") == "Healthy" else f"⚠️ {_s(k.get('sante'), 15)}"
+        dl.append(f"{sante} {_s(k.get('nom'), 24)} {fmt.humanize_bytes(k.get('o'))} · "
+                  f"{k.get('temp', '?')} °C · usure {k.get('usure', '?')} % · fw {_s(k.get('firmware'), 10)}")
+    for v in d.get("volumes") or []:
+        if v.get("o"):
+            dl.append(f"{_s(v.get('lettre'), 2)}: {_s(v.get('nom'), 20)} — {fmt.humanize_bytes(v.get('libre_o'))} libres "
+                      f"sur {fmt.humanize_bytes(v.get('o'))} {fmt.pct_bar(100 * (v['o'] - (v.get('libre_o') or 0)) / v['o'], 8)}")
+    f.append(("Stockage", "\n".join(dl) or "—", False))
+    m = d.get("maj")
+    if m:
+        w, lg = m.get("windows") or [], m.get("logiciels") or []
+        txt = f"Windows Update : **{len(w)}** en attente" + (" · 🔁 redémarrage requis" if m.get("redemarrage") else "")
+        txt += f"\nLogiciels (winget) : **{len(lg)}**" + (f" — {_s(', '.join(map(str, lg)), 300)}" if lg else "")
+        if m.get("ts"):
+            txt += f"\n_vérifié <t:{int(m['ts'])}:R>_"
+        f.append(("Mises à jour", txt, False))
+    return f
+
+
+def champs_reseau(d, port_c):
+    f = []
+    r = d.get("reseau") or {}
+    if r:
+        f.append(("Carte du PC", f"{_s(r.get('carte'))}\nLien **{_s(r.get('vitesse'), 12)}** · PCIe {_s(r.get('pcie_vitesse'), 10)} "
+                  f"**x{r.get('pcie_lignes', '?')}**\nPilote {_s(r.get('pilote'), 15)}\n"
+                  f"IP `{_s(r.get('ip'), 15)}` · MAC `{_s(r.get('mac'), 17)}`", True))
+        f.append(("Trafic depuis le démarrage", f"⬇️ {fmt.humanize_bytes(r.get('rx_o'))} · ⬆️ {fmt.humanize_bytes(r.get('tx_o'))}\n"
+                  f"Erreurs réception {r.get('rx_err', '?')} · rejets {r.get('rx_rejet', '?')} · "
+                  f"erreurs émission {r.get('tx_err', '?')}", True))
+    pl = []
+    for h, p in (d.get("ping") or {}).items():
+        nom = "Passerelle" if h.startswith("10.") else "Internet"
+        pl.append(f"{nom} `{_s(h, 15)}` : moy {p.get('moy', '—')} ms · max {p.get('max', '—')} ms · perdus {p.get('perdus', '?')}/5")
+    if pl:
+        f.append(("Latence (5 pings depuis le PC)", "\n".join(pl), False))
+    if port_c:
+        lien = "🟢 lien" if port_c.get("lien") else "⚫ pas de lien"
+        f.append(("Port C du R820 (`enp68s0f2`)", f"{lien} · {_s(port_c.get('vitesse'), 12)}\n"
+                  f"Paquets perdus en réception : {port_c.get('rx_discards', '?')} · "
+                  f"pauses reçues du PC : {port_c.get('rx_pause_frames', '?')} (cumul depuis le démarrage du R820)", False))
+    return f
+
+
+def build(res, quoi, now=None, stale=None):
+    """Embed #materiel (quoi="materiel") ou #reseau (quoi="reseau")."""
+    now = now or int(time.time())
+    titre, coul, desc = entete(res, now, stale)
+    d = res.get("dernier") or {}
+    al = (alertes_materiel(d) if quoi == "materiel" else alertes_reseau(d)) if d else []
+    if al and res.get("etat") == "allume":
+        coul = fmt.YELLOW
+    if al:
+        desc += "\n" + "\n".join(f"⚠️ {a}" for a in al)
+    emb = discord.Embed(title=titre, description=desc[:4000], color=coul)
+    champs = champs_materiel(d) if quoi == "materiel" else champs_reseau(d, res.get("port_c") or {})
+    for nom, val, inline in (champs if d or quoi == "reseau" else []):
+        emb.add_field(name=nom, value=(val or "—")[:1024], inline=inline)
+    emb.set_footer(text="Relevé toutes les 2 min via l'hyperviseur (clé SSH dédiée, lecture seule) · pc-status")
+    return emb
+
+
+# ============================================================ cog
+class Pc(commands.Cog):
+    """« 🖥️ PC de Nico » épinglé dans #materiel et #reseau."""
+
+    def __init__(self, bot):
+        self.bot = bot
+        self._last = None
+        self._last_ok = None
+        self.last_error = None
+
+    async def cog_load(self):
+        if not self.bot.cfg.pc_enabled:
+            log.warning("pc: PC_ENABLED=false, cog inactif")
+            return
+        self.poll.change_interval(seconds=self.bot.cfg.pc_poll_seconds)
+        self.poll.start()
+
+    async def cog_unload(self):
+        self.poll.cancel()
+
+    async def _collect(self):
+        try:
+            raw = await run_readonly(self.bot.cfg, self.bot.cfg.pc_status_cmd, timeout=100)
+        except Exception as e:  # noqa: BLE001 — hyperviseur injoignable ≠ PC éteint
+            self.last_error = f"SSH hyperviseur : {e}"
+            log.warning("pc: lecture impossible: %s", e)
+            return None
+        res = parse(raw)
+        if res is None:
+            self.last_error = "sortie de pc-status vide ou illisible"
+            log.warning("pc: %s", self.last_error)
+            return None
+        self.last_error = None
+        return res
+
+    def _salons(self):
+        prov = getattr(self.bot.get_cog("Provision"), "prov", None) or self.bot.state.get("prov") or {}
+        s = prov.get("super") or {}
+        return {"materiel": s.get("materiel"), "reseau": s.get("reseau")}
+
+    async def _publish(self, res, stale=None):
+        msgs = dict(self.bot.state.get("pc_msgs") or {})
+        for quoi, cid in self._salons().items():
+            if not cid:
+                continue
+            ch = self.bot.get_channel(cid)
+            if ch is None:
+                try:
+                    ch = await self.bot.fetch_channel(cid)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("pc: salon #%s injoignable: %s", quoi, e)
+                    continue
+            _m, mid = await pin_edit(ch, build(res, quoi, stale=stale), message_id=msgs.get(str(cid)),
+                                     label=f"#{quoi} (PC)", log=log)
+            if mid and msgs.get(str(cid)) != mid:
+                msgs[str(cid)] = mid
+                self.bot.state.set("pc_msgs", msgs)
+
+    @tasks.loop(seconds=120)
+    async def poll(self):
+        res = await self._collect()
+        if res is None:
+            if self._last is not None:
+                await self._publish(self._last, stale=(int(time.time() - self._last_ok), self.last_error or "?"))
+            return
+        prev = (self._last or {}).get("etat")
+        if prev and prev != res["etat"]:
+            log.info("pc: %s -> %s", prev, res["etat"])
+        await self._publish(res)
+        self._last, self._last_ok = res, time.time()
+
+    @poll.before_loop
+    async def _before(self):
+        await self.bot.wait_until_ready()
+
+
+async def setup(bot):
+    await bot.add_cog(Pc(bot))

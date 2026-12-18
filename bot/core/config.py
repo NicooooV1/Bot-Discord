@@ -156,6 +156,10 @@ class Config:
         self.vpn_poll_seconds = max(30, _int(g("VPN_POLL_SECONDS", "60"), 60))
         self.vpn_status_cmd = g("VPN_STATUS_CMD", "/usr/local/sbin/vpn-status")  # exécuté SUR L'HYPERVISEUR (clé SSH restreinte)
         self.vpn_events = _bool(g("VPN_EVENTS"), True)
+        # PC de Nico (Windows 10.3.10.10) épinglé dans #materiel et #reseau, éteint = dernières infos gardées (Nico 2026-12-18)
+        self.pc_enabled = _bool(g("PC_ENABLED"), True)
+        self.pc_poll_seconds = max(60, _int(g("PC_POLL_SECONDS", "120"), 120))
+        self.pc_status_cmd = g("PC_STATUS_CMD", "/usr/local/sbin/pc-status")  # exécuté SUR L HYPERVISEUR (clé dédiée vers le PC)
         # seed-clean (CT120) relayé dans #rapports par le bot — demande Nico 2026-08-30
         self.seedclean_enabled = _bool(g("SEEDCLEAN_ENABLED"), True)
         self.seedclean_poll_seconds = max(60, _int(g("SEEDCLEAN_POLL_SECONDS", "300"), 300))
