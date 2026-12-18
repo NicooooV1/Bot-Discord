@@ -144,10 +144,20 @@ async def emb_materiel(bot, h=None):
         muettes.append("RAID")
     health = await inf.smart_health()
     if health:
-        bad = [d for d, h in health if not bool(h)]
-        emb.add_field(name="SMART",
-                      value=(f"{len(health) - len(bad)}/{len(health)} sains"
-                             + (f" · ❌ {bad}" if bad else (" ⚠️ (voir RAID)" if disks and gd else " ✅")))[:1024])
+        # Disque par disque, comme le NAS (Nico 18/12) : n° megaraid · modèle · °C · secteurs réalloués.
+        temps_d, grown_d = dict(await inf.smart_temps() or []), dict(await inf.smart_grown() or [])
+        models = await inf.smart_models() or {}
+        bad, lignes = [], []
+        num = lambda dev: str(dev).rsplit(",", 1)[-1]        # « megaraid,13 » -> « 13 »
+        for dev, ok in sorted(health, key=lambda x: (len(num(x[0])), num(x[0]))):
+            if not bool(ok):
+                bad.append(dev)
+            g, tp = int(grown_d.get(dev) or 0), temps_d.get(dev)
+            lignes.append(f"{'🟢' if ok else '🔴'} {num(dev)} · {models.get(dev, '?')}"
+                          + (f" · {tp:.0f} °C" if tp is not None else "")
+                          + (f" · ⚠️ {g} secteur(s) réalloué(s)" if g else ""))
+        emb.add_field(name=f"💽 Disques R820 — SMART {len(health) - len(bad)}/{len(health)} sains",
+                      value="\n".join(lignes)[:1024], inline=False)
         if bad:
             emb.color = fmt.RED
     else:
@@ -164,7 +174,7 @@ async def emb_materiel(bot, h=None):
         for d in sorted((h.get("disks") or []), key=lambda x: str(x.get("disk_id"))):
             ds, sect = _syno_i(d, "status"), _syno_i(d, "bad_sector")
             bad |= ds != 1
-            lignes.append(f"{ok(ds)} {d.get('disk_id', '?')} · {_syno_i(d, 'temp_c')} °C"
+            lignes.append(f"{ok(ds)} {d.get('disk_id', '?')} · {d.get('disk_model') or '?'} · {_syno_i(d, 'temp_c')} °C"
                           + (f" · ⚠️ {sect} secteur(s) défectueux" if sect else ""))
         for rd in sorted((h.get("raid") or []), key=lambda x: str(x.get("raid_name"))):
             nom, rs = str(rd.get("raid_name") or "?"), _syno_i(rd, "status")
@@ -172,6 +182,14 @@ async def emb_materiel(bot, h=None):
             tot, free = _syno_i(rd, "total_bytes"), _syno_i(rd, "free_bytes")
             occ = "" if "pool" in nom.lower() or not tot else f" · {(tot - free) / tot * 100:.0f} % plein"
             lignes.append(f"{ok(rs)} {nom}{occ}")
+        cap = await inf.nas_capacity()          # ex-#nas (supprimé 18/12)
+        try:
+            tot, used = float(cap.get("total") or 0), float(cap.get("used") or 0)
+            if tot:
+                lignes.append(f"Capacité sauvegardes : {fmt.pct_of(used, tot, decimals=1)}")
+                bad |= used / tot >= 0.9
+        except (AttributeError, TypeError, ValueError):
+            pass
         emb.add_field(name=f"🗄️ NAS {sysd.get('model') or 'Synology'}",
                       value="\n".join(lignes)[:1024], inline=False)
         if bad:
@@ -420,79 +438,6 @@ async def emb_seedbox(bot, h=None):
             lines.append(f"`{i:>2}.` **{fmt.humanize_bytes(up)}**{arrow} · {nm}")
         emb.add_field(name="🏆 Top uploaders", value="\n".join(lines)[:1024], inline=False)
     emb.set_footer(text="rafraîchi")
-    return emb, pending
-
-
-async def emb_nas(bot, h=None):
-    """NAS Synology DS216se : capacité (via l'API PVE) + santé SNMP (si activé).
-
-    `h` = relevé nas_health() déjà en main (refresh_topical le partage entre les
-    5 embeds du cycle) ; None = on le récupère nous-mêmes (bouton Rafraîchir)."""
-    pending = {}
-    inf = bot.influx
-    cap = await inf.nas_capacity()
-    h = await nas_health(bot, h)
-    sysd = (h or {}).get("system") or {}
-    color = fmt.GREEN
-    emb = discord.Embed(title="🗄️ NAS Synology — DS216se", color=color)
-    emb.timestamp = discord.utils.utcnow()
-    # --- capacité (toujours dispo, lue côté hyperviseur) ---
-    if cap:
-        total = float(cap.get("total", 0) or 0)
-        used = float(cap.get("used", 0) or 0)
-        pct = (used / total * 100) if total else 0
-        emb.add_field(
-            name="Capacité (volume de sauvegarde)",
-            value=f"{fmt.pct_bar(pct)}\n{fmt.pct_of(used, total, decimals=1)}",
-            inline=False)
-        if pct >= 90:
-            color = fmt.RED
-        elif pct >= 75:
-            color = fmt.YELLOW
-    else:
-        emb.add_field(name="Capacité", value="— (collecteur muet ?)", inline=False)
-    # --- santé (SNMP) ---
-    if sysd:
-        # _syno_i partout (2026-08-11) : ces conversions étaient les SEULES du cog à
-        # ne pas passer par le helper — un champ SNMP textuel levait un ValueError
-        # qui, avant l'isolation par salon de refresh_topical, emportait aussi
-        # #reseau et #services.
-        t = _syno_i(sysd, "system_temp_c")
-        st = _syno_i(sysd, "system_status")
-        fan = _syno_i(sysd, "system_fan_status")
-        emb.add_field(name="Système",
-                      value=f"{'🟢' if st == 1 else '🔴'} état · {t}°C · "
-                            f"ventilo {'🟢' if fan == 1 else '🔴'}")
-        dlines = []
-        for d in ((h or {}).get("disks") or []):
-            ds = _syno_i(d, "status")
-            dlines.append(f"{'🟢' if ds == 1 else '🔴'} {d.get('disk_id', '?')} — {d.get('temp_c', '?')}°C")
-            if ds != 1:
-                color = fmt.RED
-        if dlines:
-            emb.add_field(name="Disques", value="\n".join(dlines)[:1024], inline=False)
-        bad = 0
-        for r in ((h or {}).get("smart") or []):
-            bad += _syno_i(r, "raw")
-        if bad:
-            emb.add_field(name="⚠️ Secteurs défectueux (SMART)",
-                          value=f"**{bad}** — `sda` à surveiller / remplacer", inline=False)
-            color = fmt.RED
-        for rd in ((h or {}).get("raid") or []):
-            rs = _syno_i(rd, "status")
-            emb.add_field(name="RAID",
-                          value=f"{'🟢 Normal' if rs == 1 else ('🟠 Dégradé' if rs == 11 else '🔴 Critique')}"
-                                f" ({rd.get('raid_name', '?')})")
-            if rs != 1:
-                color = fmt.RED
-    else:
-        emb.add_field(
-            name="Santé disques / SMART / RAID / température",
-            value="⚠️ Indisponible — **active SNMP** sur le NAS (DSM → Panneau de config → "
-                  "Terminal & SNMP → cocher SNMP, communauté `homelab`). Ça se remplira tout seul.",
-            inline=False)
-    emb.color = color
-    emb.set_footer(text="capacité via PVE · santé via SNMP · rafraîchi")
     return emb, pending
 
 
@@ -835,7 +780,6 @@ BUILDERS = {
     "sauvegardes": emb_sauvegardes,
     "stockage": emb_stockage,
     "seedbox": emb_seedbox,
-    "nas": emb_nas,
     "reseau": emb_reseau,
     "services": emb_services,
 }

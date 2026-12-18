@@ -407,6 +407,14 @@ from(bucket:"{self._b}")
         return await self.gauge_table("smartmon_device_smart_healthy",
                                       label_keys=self._SMART_LABELS)
 
+    async def smart_models(self):
+        """{type megaraid: « vendeur modèle »} depuis smartmon_device_info."""
+        rows = await self.aq(
+            f'from(bucket:"{self._b}") |> range(start:-10m) '
+            f'|> filter(fn:(r)=> r._measurement=="smartmon_device_info") |> last()')
+        return {r["type"]: f"{r.get('vendor') or ''} {r.get('product') or '?'}".strip()
+                for r in rows if r.get("type")}
+
     async def smart_temps(self):
         return await self.gauge_table("smartmon_temperature_celsius_raw_value",
                                       label_keys=self._SMART_LABELS)
