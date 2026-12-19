@@ -5,7 +5,7 @@ le pc est éteint, notifier qu'il est éteint mais noter les dernières informat
 sur le message ».
 
 CE QUE FAIT CE COG
-  - toutes les `PC_POLL_SECONDS` (120 s), exécute `PC_STATUS_CMD` (= `/usr/local/sbin/pc-status`)
+  - toutes les `PC_POLL_SECONDS` (30 s ; bouton 🔄 = tout de suite), exécute `PC_STATUS_CMD` (= `/usr/local/sbin/pc-status`)
     SUR L'HYPERVISEUR par `run_readonly` (même voie que vpn-status). Le script y joint le PC
     avec une clé SSH DÉDIÉE que Windows limite (command=) à un script de lecture seule ;
   - tient à jour UN message épinglé « 🖥️ PC de Nico » dans #materiel (système, CPU, RAM, GPU,
@@ -25,6 +25,7 @@ CE QU'IL NE FAIT PAS
 """
 import json
 import logging
+import asyncio
 import re
 import socket
 import time
@@ -46,21 +47,34 @@ def magic_packet(mac):
     return b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
 
 
-class PcWakeView(GatedView):
-    """⚡ Allumer le PC : rôle O de R820 SEUL (demande Nico 19/12), puis porte commune (2FA)."""
-    gate = "mod"
+class PcView(GatedView):
+    """Boutons du message « PC de Nico » (Nico 19/12) :
+      🔄 Rafraîchir — porte « read » (+ 2FA), relevé immédiat ; dans #materiel ET #reseau ;
+      ⚡ Allumer le PC — rôle **O** de R820 SEUL (ou break-glass), #materiel seulement."""
+    gate = "read"
 
-    def __init__(self, cog):
+    def __init__(self, cog, wake=True):
         super().__init__(timeout=None)
         self.cog = cog
+        if not wake:
+            self.remove_item(self.wake)
 
     async def interaction_check(self, itx) -> bool:
         cfg = itx.client.cfg
-        if not (is_breakglass(cfg, itx) or tier_of(cfg, itx, None) == "O"):
-            log_refusal(itx, "role", "PcWakeView: rôle O R820 requis")
+        if (getattr(itx, "data", None) or {}).get("custom_id") == "pc:wake" \
+                and not (is_breakglass(cfg, itx) or tier_of(cfg, itx, None) == "O"):
+            log_refusal(itx, "role", "PcView: rôle O R820 requis pour allumer")
             await itx.response.send_message("🔒 Réservé au rôle **O** de R820.", ephemeral=True)
             return False
         return await super().interaction_check(itx)
+
+    @discord.ui.button(label="Rafraîchir", emoji="🔄", style=discord.ButtonStyle.secondary,
+                       custom_id="pc:refresh")
+    async def refresh(self, itx, _button):
+        await itx.response.defer(ephemeral=True, thinking=True)
+        ok = await self.cog.refresh_now()
+        await itx.followup.send("🔄 Relevé à jour." if ok else
+                                f"⚠️ Relevé impossible : {self.cog.last_error or '?'}", ephemeral=True)
 
     @discord.ui.button(label="Allumer le PC", emoji="⚡", style=discord.ButtonStyle.success,
                        custom_id="pc:wake")
@@ -78,8 +92,9 @@ class PcWakeView(GatedView):
             return
         log.info("pc: réveil (WoL) demandé par %s (%s)", itx.user, itx.user.id)
         await itx.response.send_message(
-            "⚡ Signal de réveil envoyé. Le PC répond en ~30 s ; ce message passe à "
-            "« allumé » au prochain relevé (≤ 2 min).", ephemeral=True)
+            "⚡ Signal de réveil envoyé. Le PC répond en ~30 s ; appuie sur 🔄 ensuite "
+            "(ou attends le prochain relevé, 30 s).", ephemeral=True)
+
 
 log = logging.getLogger("discord-bot.pc")
 
@@ -264,7 +279,7 @@ def build(res, quoi, now=None, stale=None):
     champs = champs_materiel(d) if quoi == "materiel" else champs_reseau(d, res.get("port_c") or {})
     for nom, val, inline in (champs if d or quoi == "reseau" else []):
         emb.add_field(name=nom, value=(val or "—")[:1024], inline=inline)
-    emb.set_footer(text="Relevé toutes les 2 min via l'hyperviseur (clé SSH dédiée, lecture seule) · pc-status")
+    emb.set_footer(text="Relevé toutes les 30 s (🔄 = tout de suite) via l'hyperviseur (clé SSH dédiée, lecture seule) · pc-status")
     return emb
 
 
@@ -277,13 +292,14 @@ class Pc(commands.Cog):
         self._last = None
         self._last_ok = None
         self.last_error = None
+        self._verrou = asyncio.Lock()  # boucle et bouton 🔄 ne publient jamais en même temps
 
     async def cog_load(self):
         if not self.bot.cfg.pc_enabled:
             log.warning("pc: PC_ENABLED=false, cog inactif")
             return
-        self.wake_view = PcWakeView(self)
-        self.bot.add_view(self.wake_view)
+        self.views = {"materiel": PcView(self), "reseau": PcView(self, wake=False)}
+        self.bot.add_view(self.views["materiel"])  # porte les deux custom_id : persistance après redémarrage
         self.poll.change_interval(seconds=self.bot.cfg.pc_poll_seconds)
         self.poll.start()
 
@@ -322,25 +338,34 @@ class Pc(commands.Cog):
                 except Exception as e:  # noqa: BLE001
                     log.warning("pc: salon #%s injoignable: %s", quoi, e)
                     continue
-            view = getattr(self, "wake_view", None) if quoi == "materiel" else None
+            view = getattr(self, "views", {}).get(quoi)
             _m, mid = await pin_edit(ch, build(res, quoi, stale=stale), message_id=msgs.get(str(cid)),
                                      view=view, label=f"#{quoi} (PC)", log=log)
             if mid and msgs.get(str(cid)) != mid:
                 msgs[str(cid)] = mid
                 self.bot.state.set("pc_msgs", msgs)
 
-    @tasks.loop(seconds=120)
-    async def poll(self):
+    async def _tour(self):
         res = await self._collect()
         if res is None:
             if self._last is not None:
                 await self._publish(self._last, stale=(int(time.time() - self._last_ok), self.last_error or "?"))
-            return
+            return False
         prev = (self._last or {}).get("etat")
         if prev and prev != res["etat"]:
             log.info("pc: %s -> %s", prev, res["etat"])
         await self._publish(res)
         self._last, self._last_ok = res, time.time()
+        return True
+
+    async def refresh_now(self):
+        async with self._verrou:
+            return await self._tour()
+
+    @tasks.loop(seconds=30)
+    async def poll(self):
+        async with self._verrou:
+            await self._tour()
 
     @poll.before_loop
     async def _before(self):
