@@ -193,6 +193,14 @@ def alertes_reseau(d):
     return out
 
 
+def _cap(d, t, nom):
+    """Valeur d'un capteur LibreHardwareMonitor du relevé (None si absent)."""
+    for c in d.get("capteurs") or []:
+        if c.get("t") == t and c.get("n") == nom:
+            return _num(c.get("v"))
+    return None
+
+
 def champs_materiel(d):
     """[(nom, valeur, inline)] du relevé `d` pour #materiel."""
     f = []
@@ -202,14 +210,16 @@ def champs_materiel(d):
               f"BIOS **{_s(c.get('bios'), 20)}** du {_s(c.get('bios_date'), 12)}"
               + (f"\nDémarré <t:{int(boot)}:R>" if boot else ""), True))
     cpu = d.get("cpu") or {}
+    tc, pw = _cap(d, "Temperature", "Core (Tctl/Tdie)"), _cap(d, "Power", "Package")
+    temp = "Température : capteurs indisponibles" if tc is None else \
+        f"Température **{tc:.0f} °C**" + (f" · {pw:.0f} W" if pw is not None else "")
     f.append(("Processeur", f"{_s(cpu.get('nom'))}\n{cpu.get('coeurs', '?')} cœurs / {cpu.get('threads', '?')} threads\n"
-              f"Charge {cpu.get('charge', '?')} % · SVM {'✅' if cpu.get('virt') else '❌'}\n"
-              "Température : non lisible sous Windows sans outil", True))
+              f"Charge {cpu.get('charge', '?')} % · SVM {'✅' if cpu.get('virt') else '❌'}\n{temp}", True))
     ram = d.get("ram") or {}
     tot, libre = ram.get("total_o"), ram.get("libre_o")
     lignes = []
     if tot and libre is not None:
-        lignes.append(f"{fmt.humanize_bytes(tot - libre)} / {fmt.humanize_bytes(tot)} ({fmt.pct_of(tot - libre, tot)})")
+        lignes.append(f"{fmt.humanize_bytes(tot - libre)} / {fmt.humanize_bytes(tot)} ({100 * (tot - libre) / tot:.0f} %)")
     for b in ram.get("barrettes") or []:
         p = vitesse_prevue(b.get("ref"))
         lignes.append(f"{_s(b.get('ref'), 24)} {fmt.humanize_bytes(b.get('o'))} : {b.get('conf', '?')} MT/s"
@@ -219,7 +229,20 @@ def champs_materiel(d):
     if g:
         mem = f"{_num(g.get('mem_mo')) or 0:.0f}/{_num(g.get('mem_tot_mo')) or 0:.0f} Mo"
         f.append(("Carte graphique", f"{_s(g.get('nom'))}\n{_num(g.get('temp')) or 0:.0f} °C · charge {_s(g.get('charge'), 5)} % · "
-                  f"{_num(g.get('watts')) or 0:.0f} W\nVRAM {mem} · pilote {_s(g.get('pilote'), 12)}", True))
+                  f"{_num(g.get('watts')) or 0:.0f} W\nVRAM {mem} · pilote {_s(g.get('pilote'), 12)}"
+                  + "".join(f"\n{lib} {v:.0f} °C" for lib, v in (("Point chaud", _cap(d, "Temperature", "GPU Hot Spot")),
+                                                               ("Mémoire", _cap(d, "Temperature", "GPU Memory Junction")))
+                            if v is not None), True))
+    if d.get("capteurs"):
+        t = [f"{lib} {v:.0f} °C" for lib, v in (("VRM", _cap(d, "Temperature", "VRM MOS")),
+                                               ("chipset", _cap(d, "Temperature", "PCH")),
+                                               ("boîtier", _cap(d, "Temperature", "System"))) if v is not None]
+        ram_t = [f"{c['v']:.0f}" for c in d["capteurs"]
+                 if c.get("t") == "Temperature" and str(c.get("n", "")).startswith("DIMM") and _num(c.get("v")) is not None]
+        v = [f"{lib} {x:.0f} tr/min" for lib, x in (("Pompe", _cap(d, "Fan", "Pump Fan")),
+                                                     ("ventilo CPU", _cap(d, "Fan", "CPU Fan"))) if x is not None]
+        f.append(("Carte mère & refroidissement", "\n".join(x for x in (
+            " · ".join(t), f"RAM {' / '.join(ram_t)} °C" if ram_t else "", " · ".join(v)) if x) or "—", True))
     dl = []
     for k in d.get("disques") or []:
         sante = "✅" if k.get("sante") == "Healthy" else f"⚠️ {_s(k.get('sante'), 15)}"

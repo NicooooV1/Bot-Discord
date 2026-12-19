@@ -84,6 +84,29 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestCapteurs(unittest.TestCase):
+    def test_temperatures_affichees(self):
+        import copy
+        from bot.cogs.pc import champs_materiel
+        d = copy.deepcopy(DERNIER)
+        d["capteurs"] = [{"hw": "AMD Ryzen 7 7800X3D", "t": "Temperature", "n": "Core (Tctl/Tdie)", "v": 47.88},
+                         {"hw": "AMD Ryzen 7 7800X3D", "t": "Power", "n": "Package", "v": 27.8},
+                         {"hw": "Nuvoton NCT6687D", "t": "Temperature", "n": "VRM MOS", "v": 38},
+                         {"hw": "Kingston (#1)", "t": "Temperature", "n": "DIMM #1", "v": 40.75},
+                         {"hw": "Nuvoton NCT6687D", "t": "Fan", "n": "Pump Fan", "v": 4013}]
+        txt = "\n".join(v for _n, v, _i in champs_materiel(d))
+        self.assertIn("Température **48 °C** · 28 W", txt)
+        self.assertIn("VRM 38 °C", txt)
+        self.assertIn("RAM 41 °C", txt)
+        self.assertIn("Pompe 4013 tr/min", txt)
+
+    def test_sans_capteurs(self):
+        from bot.cogs.pc import champs_materiel
+        txt = "\n".join(v for _n, v, _i in champs_materiel(DERNIER))
+        self.assertIn("capteurs indisponibles", txt)
+        self.assertNotIn("refroidissement", txt)
+
+
 class TestWol(unittest.TestCase):
     def test_magic_packet(self):
         from bot.cogs.pc import magic_packet
