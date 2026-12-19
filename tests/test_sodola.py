@@ -45,7 +45,7 @@ class T(unittest.TestCase):
         r = sodola.parse(INFO, STATS)
         self.assertEqual(r["uptime"], ((15 * 24 + 0) * 60 + 38) * 60 + 57)
         p1, p7 = r["ports"]
-        self.assertEqual((p1["port"], p1["nom"], p1["up"], p1["vitesse"]), (1, "eno1", True, "1000M"))
+        self.assertEqual((p1["port"], p1["nom"], p1["up"], p1["vitesse"]), (1, "eno1 LAN", True, "1000M"))
         self.assertEqual(p1["tx"], 732 * 2**32 + 1609175730)
         self.assertEqual(p1["rx"], 74 * 2**32 + 4076185414)
         self.assertEqual((p7["nom"], p7["up"], p7["vitesse"]), ("invité", False, "Auto"))
