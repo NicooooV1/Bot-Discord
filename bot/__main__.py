@@ -41,7 +41,9 @@ COGS = ["status", "graphs", "hardware", "storage", "backups", "sysinfo",
         # 2026-12-19 : appareils hors liste blanche MAC (CT140) → salon urgent
         "dhcp_inconnus",
         # 2026-12-19 : nouvel appareil sur la Bbox (Wi-Fi non filtré par CT140) → salon urgent
-        "bbox_appareils"]
+        "bbox_appareils",
+        # 2026-12-20 : santé du réseau maison (CT140, DNS + secours, réglages box) → salon urgent
+        "maison_sante"]
 
 # Seule famille de commandes exemptée de 2FA. Sans elle, impossible de s'inscrire ni de
 # déverrouiller : la clé serait enfermée à l'intérieur. NE PAS retirer.

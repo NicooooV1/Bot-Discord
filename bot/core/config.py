@@ -163,6 +163,7 @@ class Config:
         # Switch SODOLA (pas de SNMP) : interface web en lecture seule, #materiel + #reseau (Nico 19/12)
         self.bbox_status_cmd = g("BBOX_STATUS_CMD", "/usr/local/sbin/bbox-status")  # exécuté SUR L HYPERVISEUR
         self.sodola_status_cmd = g("SODOLA_STATUS_CMD", "/usr/local/sbin/sodola-status")  # exécuté SUR L HYPERVISEUR
+        self.maison_status_cmd = g("MAISON_STATUS_CMD", "/usr/local/sbin/maison-status")  # exécuté SUR L HYPERVISEUR (Nico 20/12)
         # seed-clean (CT120) relayé dans #rapports par le bot — demande Nico 2026-08-30
         self.seedclean_enabled = _bool(g("SEEDCLEAN_ENABLED"), True)
         self.seedclean_poll_seconds = max(60, _int(g("SEEDCLEAN_POLL_SECONDS", "300"), 300))
