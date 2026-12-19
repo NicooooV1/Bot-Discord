@@ -548,7 +548,8 @@ from(bucket:"{self._b}")
         ifs = await self.aq(
             f'from(bucket:"{self._b}") |> range(start:-3m) '
             f'|> filter(fn:(r)=> r._measurement=="mikrotik_interface" '
-            f'and (r._field=="oper_status" or r._field=="in_errors" or r._field=="out_errors")) '
+            f'and (r._field=="oper_status" or r._field=="in_errors" or r._field=="out_errors" '
+            f'or r._field=="in_octets" or r._field=="out_octets")) '
             f'|> last() |> pivot(rowKey:["ifname"], columnKey:["_field"], valueColumn:"_value")')
         return {"host": h[0] if h else {}, "ifs": ifs}
 

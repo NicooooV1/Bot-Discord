@@ -26,6 +26,8 @@ fichier :
 import discord
 
 from ..core import format as fmt
+from ..core import sodola
+from ..core.nodeshell import run_readonly
 from .dns import chunk_lines
 
 
@@ -64,7 +66,7 @@ def _cpu_field(cpus):
 async def emb_materiel(bot, h=None):
     inf = bot.influx
     pending = {}          # baselines de delta à persister APRÈS écriture réussie (#21)
-    emb = discord.Embed(title="🔧 Matériel — R820 · NAS · switch MikroTik", color=fmt.BLURPLE)
+    emb = discord.Embed(title="🔧 Matériel — R820 · NAS · switchs MikroTik et SODOLA", color=fmt.BLURPLE)
     emb.timestamp = discord.utils.utcnow()
     # 2026-08-20 : les sources attendues mais VIDES ce cycle sont listées en pied de
     # page — avant, une section absente disparaissait en silence et l'embed restait
@@ -223,8 +225,20 @@ async def emb_materiel(bot, h=None):
             emb.color = fmt.RED
     else:
         muettes.append("switch MikroTik (SNMP)")
+    # --- switch SODOLA SL902 (pas de SNMP : interface web, lecture seule — Nico 19/12/2026) ---
+    sw = await sodola.lire(bot.cfg)
+    if sw:
+        etat = " · ".join(f"{'🟢' if p['up'] else '⚫'} {p['port']} {p['nom']}"
+                          + (f" {p['vitesse'].replace('000M', 'G').replace('500M', ',5G')}" if p["up"] else "")
+                          for p in sw["ports"])
+        emb.add_field(
+            name="🔀 Switch SODOLA SL902",
+            value=((f"allumé depuis {fmt.humanize_duration(sw['uptime'])}\n" if sw["uptime"] else "") + etat),
+            inline=False)
+    else:
+        muettes.append("switch SODOLA (web)")
     emb.set_footer(text=("sources sans données ce cycle : " + ", ".join(muettes) + " · rafraîchi")
-                   if muettes else "IPMI · SNMP NAS et MikroTik · rafraîchi")
+                   if muettes else "IPMI · SNMP NAS et MikroTik · web SODOLA · rafraîchi")
     return emb, pending
 
 
@@ -642,6 +656,33 @@ async def emb_syno_fiche(bot, h=None):
     return emb, {}
 
 
+PORTS_SERVEUR = ("eno", "enp68s0f")   # cartes physiques du R820 (4×1G + carte 10G)
+
+
+def transfert_serveur(raw):
+    """`cat /proc/uptime /proc/net/dev` -> (uptime s, {iface: (rx, tx)}) des ports physiques, ou None."""
+    try:
+        lignes = (raw or "").splitlines()
+        up = float(lignes[0].split()[0])
+        ifs = {}
+        for l in lignes[1:]:
+            if ":" not in l:
+                continue
+            nom, val = l.split(":", 1)
+            nom = nom.strip()
+            if nom.startswith(PORTS_SERVEUR) and "." not in nom:
+                v = val.split()
+                ifs[nom] = (int(v[0]), int(v[8]))
+        return (up, ifs) if ifs else None
+    except (IndexError, ValueError):
+        return None
+
+
+def ligne_transfert(nom, uptime_s, rx, tx):
+    depuis = f" (depuis {fmt.humanize_duration(int(uptime_s))})" if uptime_s else ""
+    return f"**{nom}**{depuis} : ↓ {fmt.humanize_bytes(rx)} reçus · ↑ {fmt.humanize_bytes(tx)} envoyés"
+
+
 async def emb_reseau(bot, h=None):
     """Réseau : routeur CT140 (seul routeur, sans secours), WAN Bbox (ping/débit max),
     services publics (uptime). Le switch MikroTik est dans #materiel."""
@@ -718,6 +759,30 @@ async def emb_reseau(bot, h=None):
         # 1024 = limite Discord d'un champ d'embed : sans la coupe, une panne
         # généralisée (tous les vhosts DOWN) faisait rejeter l'embed entier.
         emb.add_field(name="🔗 Services publics (HTTPS)", value=val[:1024], inline=False)
+    # Transfert total depuis l'allumage de chaque appareil (Nico 19/12/2026). Compteurs
+    # matériels cumulés : remis à zéro au redémarrage de l'appareil, jamais par le bot.
+    lignes = []
+    try:
+        srv = transfert_serveur(await run_readonly(bot.cfg, "cat /proc/uptime /proc/net/dev", timeout=15))
+    except Exception:  # noqa: BLE001 — SSH KO : ligne absente, pas « 0 octet »
+        srv = None
+    if srv:
+        up, ifs = srv
+        lignes.append(ligne_transfert("Serveur R820", up, sum(v[0] for v in ifs.values()),
+                                      sum(v[1] for v in ifs.values())))
+        if "enp68s0f0" in ifs:
+            rx, tx = ifs["enp68s0f0"]
+            lignes.append(f"-# dont Internet (port A ↔ Bbox) : ↓ {fmt.humanize_bytes(rx)} · ↑ {fmt.humanize_bytes(tx)}")
+    mports = [i for i in (rt.get("ifs") or []) if str(i.get("ifname", "")).startswith(("sfp", "ether"))]
+    if mports:
+        lignes.append(ligne_transfert("Switch MikroTik", f(rt.get("host") or {}, "uptime") / 100,
+                                      sum(f(i, "in_octets") for i in mports), sum(f(i, "out_octets") for i in mports)))
+    sw = await sodola.lire(bot.cfg)
+    if sw:
+        lignes.append(ligne_transfert("Switch SODOLA", sw["uptime"], sum(p["rx"] for p in sw["ports"]),
+                                      sum(p["tx"] for p in sw["ports"])))
+    if lignes:
+        emb.add_field(name="📶 Transfert depuis l'allumage", value="\n".join(lignes)[:1024], inline=False)
     emb.color = color
     emb.set_footer(text="CT140 métriques PVE · WAN ping/speedtest · uptime synthétique · rafraîchi")
     return emb, pending

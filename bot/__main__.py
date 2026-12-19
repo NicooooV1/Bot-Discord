@@ -37,7 +37,9 @@ COGS = ["status", "graphs", "hardware", "storage", "backups", "sysinfo",
         # 2026-12-16 : alertes des scripts de l hôte (boîte alerte-bot) → #alertes, remplace le webhook supprimé
         "alertes_hote",
         # 2026-12-18 : PC de Nico (Windows) dans #materiel et #reseau via pc-status sur l hyperviseur
-        "pc"]
+        "pc",
+        # 2026-12-19 : appareils hors liste blanche MAC (CT140) → salon urgent
+        "dhcp_inconnus"]
 
 # Seule famille de commandes exemptée de 2FA. Sans elle, impossible de s'inscrire ni de
 # déverrouiller : la clé serait enfermée à l'intérieur. NE PAS retirer.
