@@ -73,7 +73,7 @@ class PcView(GatedView):
     async def refresh(self, itx, _button):
         await itx.response.defer(ephemeral=True, thinking=True)
         ok = await self.cog.refresh_now()
-        await itx.followup.send("🔄 Relevé à jour." if ok else
+        await itx.followup.send("🔄 Relevé à jour (mises à jour comprises)." if ok else
                                 f"⚠️ Relevé impossible : {self.cog.last_error or '?'}", ephemeral=True)
 
     @discord.ui.button(label="Allumer le PC", emoji="⚡", style=discord.ButtonStyle.success,
@@ -329,9 +329,11 @@ class Pc(commands.Cog):
     async def cog_unload(self):
         self.poll.cancel()
 
-    async def _collect(self):
+    async def _collect(self, maj=False):
+        """maj=True (bouton 🔄) : le PC refait aussi la recherche des mises à jour (~30 s de plus)."""
+        cmd = self.bot.cfg.pc_status_cmd + (" --maj" if maj else "")
         try:
-            raw = await run_readonly(self.bot.cfg, self.bot.cfg.pc_status_cmd, timeout=100)
+            raw = await run_readonly(self.bot.cfg, cmd, timeout=180 if maj else 100)
         except Exception as e:  # noqa: BLE001 — hyperviseur injoignable ≠ PC éteint
             self.last_error = f"SSH hyperviseur : {e}"
             log.warning("pc: lecture impossible: %s", e)
@@ -368,8 +370,8 @@ class Pc(commands.Cog):
                 msgs[str(cid)] = mid
                 self.bot.state.set("pc_msgs", msgs)
 
-    async def _tour(self):
-        res = await self._collect()
+    async def _tour(self, maj=False):
+        res = await self._collect(maj)
         if res is None:
             if self._last is not None:
                 await self._publish(self._last, stale=(int(time.time() - self._last_ok), self.last_error or "?"))
@@ -383,7 +385,7 @@ class Pc(commands.Cog):
 
     async def refresh_now(self):
         async with self._verrou:
-            return await self._tour()
+            return await self._tour(maj=True)
 
     @tasks.loop(seconds=30)
     async def poll(self):
