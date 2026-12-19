@@ -1,7 +1,7 @@
 """bbox_appareils — signale dans le salon URGENT tout appareil JAMAIS VU sur la Bbox (Nico 19/12/2026).
 
-Le Wi-Fi et les ports Ethernet de la Bbox (192.168.1.x) ne passent pas par le filtrage MAC de CT140 :
-ce cog comble le trou en prévenant à la première apparition d'une adresse MAC.
+Depuis le 19/12, la maison (192.168.1.x) passe par CT140 (DHCP, passerelle, DNS filtré) mais SANS liste
+blanche MAC (les invités doivent pouvoir se connecter) : ce cog prévient à la première apparition d'une adresse MAC.
 
 CE QUE FAIT CE COG
   - toutes les 2 min, lance `bbox-status` SUR L'HYPERVISEUR (lecture seule, mot de passe Bbox côté hôte) ;
@@ -53,7 +53,7 @@ def nouveaux(appareils, connus):
 def embed(a):
     e = discord.Embed(title="📶 Nouvel appareil sur la Bbox", colour=discord.Colour.orange(),
                       description="Un appareil jamais vu s'est connecté à la box (Wi-Fi ou Ethernet). "
-                                  "Ce réseau n'est **pas** filtré par CT140.")
+                                  "Il passe par CT140 (DNS filtré) mais sans liste blanche MAC : vérifier que c'est bien un appareil connu.")
     e.add_field(name="Nom", value=a.get("nom") or "(sans nom)")
     e.add_field(name="Connexion", value=a.get("lien") or "?")
     e.add_field(name="IP", value=a.get("ip") or "?")
