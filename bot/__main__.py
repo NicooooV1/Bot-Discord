@@ -39,7 +39,9 @@ COGS = ["status", "graphs", "hardware", "storage", "backups", "sysinfo",
         # 2026-12-18 : PC de Nico (Windows) dans #materiel et #reseau via pc-status sur l hyperviseur
         "pc",
         # 2026-12-19 : appareils hors liste blanche MAC (CT140) → salon urgent
-        "dhcp_inconnus"]
+        "dhcp_inconnus",
+        # 2026-12-19 : nouvel appareil sur la Bbox (Wi-Fi non filtré par CT140) → salon urgent
+        "bbox_appareils"]
 
 # Seule famille de commandes exemptée de 2FA. Sans elle, impossible de s'inscrire ni de
 # déverrouiller : la clé serait enfermée à l'intérieur. NE PAS retirer.

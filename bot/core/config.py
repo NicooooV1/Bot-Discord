@@ -161,6 +161,7 @@ class Config:
         self.pc_poll_seconds = max(15, _int(g("PC_POLL_SECONDS", "30"), 30))  # 30 s : alimente aussi Grafana (19/12)
         self.pc_status_cmd = g("PC_STATUS_CMD", "/usr/local/sbin/pc-status")  # exécuté SUR L HYPERVISEUR (clé dédiée vers le PC)
         # Switch SODOLA (pas de SNMP) : interface web en lecture seule, #materiel + #reseau (Nico 19/12)
+        self.bbox_status_cmd = g("BBOX_STATUS_CMD", "/usr/local/sbin/bbox-status")  # exécuté SUR L HYPERVISEUR
         self.sodola_status_cmd = g("SODOLA_STATUS_CMD", "/usr/local/sbin/sodola-status")  # exécuté SUR L HYPERVISEUR
         # seed-clean (CT120) relayé dans #rapports par le bot — demande Nico 2026-08-30
         self.seedclean_enabled = _bool(g("SEEDCLEAN_ENABLED"), True)
