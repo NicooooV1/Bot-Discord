@@ -82,3 +82,12 @@ class TestPc(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestWol(unittest.TestCase):
+    def test_magic_packet(self):
+        from bot.cogs.pc import magic_packet
+        p = magic_packet("d8:43:ae:67:25:7b")
+        self.assertEqual(len(p), 102)
+        self.assertEqual(p[:6], b"\xff" * 6)
+        self.assertEqual(p[6:12], bytes.fromhex("d843ae67257b"))

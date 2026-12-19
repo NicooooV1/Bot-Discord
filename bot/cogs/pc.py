@@ -16,7 +16,9 @@ CE QUE FAIT CE COG
     il survit donc aux redémarrages du bot.
 
 CE QU'IL NE FAIT PAS
-  - aucune action sur le PC, aucun bouton ;
+  - aucune autre action sur le PC que le bouton « ⚡ Allumer le PC » de #materiel (19/12) :
+    paquet Wake-on-LAN (diffusion UDP 10.3.10.255:9, règle dédiée dans 106.fw) vers la prise
+    2.5G Realtek de la carte mère, réservé au rôle **O** de R820 (+ 2FA) ;
   - un échec bot → hyperviseur n'est PAS « PC éteint » : le message garde le dernier état
     affiché avec la mention « relevé impossible » (règle « le bot réel dans ses mots ») ;
   - pas d'alerte #alertes : c'est un poste de travail, éteint la plupart du temps la nuit.
@@ -24,6 +26,7 @@ CE QU'IL NE FAIT PAS
 import json
 import logging
 import re
+import socket
 import time
 
 from discord.ext import commands, tasks
@@ -31,7 +34,52 @@ import discord
 
 from ..core import format as fmt
 from ..core.nodeshell import run_readonly
+from ..core.gates import GatedView
+from ..core.permissions import is_breakglass, log_refusal, tier_of
 from ..core.ui import pin_edit
+
+WOL_MAC = "d8:43:ae:67:25:7b"        # Realtek 2.5G de la carte mère (la X520 n'a pas de WoL)
+WOL_DEST = ("10.3.10.255", 9)
+
+
+def magic_packet(mac):
+    return b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+
+
+class PcWakeView(GatedView):
+    """⚡ Allumer le PC : rôle O de R820 SEUL (demande Nico 19/12), puis porte commune (2FA)."""
+    gate = "mod"
+
+    def __init__(self, cog):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    async def interaction_check(self, itx) -> bool:
+        cfg = itx.client.cfg
+        if not (is_breakglass(cfg, itx) or tier_of(cfg, itx, None) == "O"):
+            log_refusal(itx, "role", "PcWakeView: rôle O R820 requis")
+            await itx.response.send_message("🔒 Réservé au rôle **O** de R820.", ephemeral=True)
+            return False
+        return await super().interaction_check(itx)
+
+    @discord.ui.button(label="Allumer le PC", emoji="⚡", style=discord.ButtonStyle.success,
+                       custom_id="pc:wake")
+    async def wake(self, itx, _button):
+        if (self.cog._last or {}).get("etat") == "allume":
+            await itx.response.send_message("Le PC est déjà allumé.", ephemeral=True)
+            return
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+                so.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                so.sendto(magic_packet(WOL_MAC), WOL_DEST)
+        except OSError as e:
+            log.warning("pc: envoi WoL impossible: %s", e)
+            await itx.response.send_message(f"❌ Envoi impossible : {e}", ephemeral=True)
+            return
+        log.info("pc: réveil (WoL) demandé par %s (%s)", itx.user, itx.user.id)
+        await itx.response.send_message(
+            "⚡ Signal de réveil envoyé. Le PC répond en ~30 s ; ce message passe à "
+            "« allumé » au prochain relevé (≤ 2 min).", ephemeral=True)
 
 log = logging.getLogger("discord-bot.pc")
 
@@ -234,6 +282,8 @@ class Pc(commands.Cog):
         if not self.bot.cfg.pc_enabled:
             log.warning("pc: PC_ENABLED=false, cog inactif")
             return
+        self.wake_view = PcWakeView(self)
+        self.bot.add_view(self.wake_view)
         self.poll.change_interval(seconds=self.bot.cfg.pc_poll_seconds)
         self.poll.start()
 
@@ -272,8 +322,9 @@ class Pc(commands.Cog):
                 except Exception as e:  # noqa: BLE001
                     log.warning("pc: salon #%s injoignable: %s", quoi, e)
                     continue
+            view = getattr(self, "wake_view", None) if quoi == "materiel" else None
             _m, mid = await pin_edit(ch, build(res, quoi, stale=stale), message_id=msgs.get(str(cid)),
-                                     label=f"#{quoi} (PC)", log=log)
+                                     view=view, label=f"#{quoi} (PC)", log=log)
             if mid and msgs.get(str(cid)) != mid:
                 msgs[str(cid)] = mid
                 self.bot.state.set("pc_msgs", msgs)
