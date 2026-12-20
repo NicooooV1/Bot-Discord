@@ -22,6 +22,9 @@ CE QU'IL NE FAIT PAS
   - un échec bot → hyperviseur n'est PAS « PC éteint » : le message garde le dernier état
     affiché avec la mention « relevé impossible » (règle « le bot réel dans ses mots ») ;
   - pas d'alerte #alertes : c'est un poste de travail, éteint la plupart du temps la nuit.
+
+PC2 (PC-Nico, 10.3.10.11, derrière le MikroTik) : même cog, même affichage, sous-classe `Pc2`
+(`pc-status --pc2`, ses propres messages épinglés et custom_id). Demande Nico 2026-12-20.
 """
 import json
 import logging
@@ -56,12 +59,14 @@ class PcView(GatedView):
     def __init__(self, cog, wake=True):
         super().__init__(timeout=None)
         self.cog = cog
+        self.refresh.custom_id = f"{cog.prefixe}:refresh"  # un jeu d'identifiants par PC
+        self.wake.custom_id = f"{cog.prefixe}:wake"
         if not wake:
             self.remove_item(self.wake)
 
     async def interaction_check(self, itx) -> bool:
         cfg = itx.client.cfg
-        if (getattr(itx, "data", None) or {}).get("custom_id") == "pc:wake" \
+        if (getattr(itx, "data", None) or {}).get("custom_id") == self.wake.custom_id \
                 and not (is_breakglass(cfg, itx) or tier_of(cfg, itx, None) == "O"):
             log_refusal(itx, "role", "PcView: rôle O R820 requis pour allumer")
             await itx.response.send_message("🔒 Réservé au rôle **O** de R820.", ephemeral=True)
@@ -85,15 +90,14 @@ class PcView(GatedView):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
                 so.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                so.sendto(magic_packet(WOL_MAC), WOL_DEST)
+                so.sendto(magic_packet(self.cog.wol_mac), WOL_DEST)
         except OSError as e:
             log.warning("pc: envoi WoL impossible: %s", e)
             await itx.response.send_message(f"❌ Envoi impossible : {e}", ephemeral=True)
             return
-        log.info("pc: réveil (WoL) demandé par %s (%s)", itx.user, itx.user.id)
+        log.info("%s: réveil (WoL) demandé par %s (%s)", self.cog.prefixe, itx.user, itx.user.id)
         await itx.response.send_message(
-            "⚡ Signal de réveil envoyé. Le PC répond en ~30 s ; appuie sur 🔄 ensuite "
-            "(ou attends le prochain relevé, 30 s).", ephemeral=True)
+            self.cog.wol_message, ephemeral=True)
 
 
 log = logging.getLogger("discord-bot.pc")
@@ -141,17 +145,17 @@ def _quand(ts, now):
     return f"<t:{int(ts)}:f> (il y a {fmt.humanize_duration(now - int(ts))})"
 
 
-def entete(res, now, stale=None):
+def entete(res, now, stale=None, nom=TITRE):
     """(titre, couleur, description) selon l'état ; `stale` = (âge s, erreur) si bot → hôte KO."""
     etat, d = res.get("etat"), res.get("dernier")
     if etat == "allume":
-        titre, coul, desc = f"{TITRE} — 🟢 allumé", fmt.GREEN, f"Relevé {_quand(res.get('ts'), now)}."
+        titre, coul, desc = f"{nom} — 🟢 allumé", fmt.GREEN, f"Relevé {_quand(res.get('ts'), now)}."
     elif etat == "eteint":
-        titre, coul = f"{TITRE} — ⚫ éteint", fmt.GREY
+        titre, coul = f"{nom} — ⚫ éteint", fmt.GREY
         desc = ("**Le PC est éteint** (ni ping ni SSH).\n"
                 f"Infos ci-dessous = **dernier relevé**, {_quand(res.get('dernier_ts'), now)}.")
     else:
-        titre, coul = f"{TITRE} — 🟠 injoignable", fmt.ORANGE
+        titre, coul = f"{nom} — 🟠 injoignable", fmt.ORANGE
         desc = ("Le PC répond au ping mais le relevé SSH échoue "
                 f"(`{_s(res.get('erreur'), 120)}`).\n"
                 f"Infos ci-dessous = **dernier relevé**, {_quand(res.get('dernier_ts'), now)}.")
@@ -288,10 +292,10 @@ def champs_reseau(d, port_c):
     return f
 
 
-def build(res, quoi, now=None, stale=None):
+def build(res, quoi, now=None, stale=None, nom=TITRE):
     """Embed #materiel (quoi="materiel") ou #reseau (quoi="reseau")."""
     now = now or int(time.time())
-    titre, coul, desc = entete(res, now, stale)
+    titre, coul, desc = entete(res, now, stale, nom)
     d = res.get("dernier") or {}
     al = (alertes_materiel(d) if quoi == "materiel" else alertes_reseau(d)) if d else []
     if al and res.get("etat") == "allume":
@@ -300,8 +304,8 @@ def build(res, quoi, now=None, stale=None):
         desc += "\n" + "\n".join(f"⚠️ {a}" for a in al)
     emb = discord.Embed(title=titre, description=desc[:4000], color=coul)
     champs = champs_materiel(d) if quoi == "materiel" else champs_reseau(d, res.get("port_c") or {})
-    for nom, val, inline in (champs if d or quoi == "reseau" else []):
-        emb.add_field(name=nom, value=(val or "—")[:1024], inline=inline)
+    for champ, val, inline in (champs if d or quoi == "reseau" else []):
+        emb.add_field(name=champ, value=(val or "—")[:1024], inline=inline)
     emb.set_footer(text="Relevé toutes les 30 s (🔄 = tout de suite) via l'hyperviseur (clé SSH dédiée, lecture seule) · pc-status")
     return emb
 
@@ -309,6 +313,13 @@ def build(res, quoi, now=None, stale=None):
 # ============================================================ cog
 class Pc(commands.Cog):
     """« 🖥️ PC de Nico » épinglé dans #materiel et #reseau."""
+    titre = TITRE
+    prefixe = "pc"          # custom_id des boutons et journal
+    option = ""             # ajoutée à pc-status
+    cle_msgs = "pc_msgs"    # bot.state : ids des messages épinglés
+    wol_mac = WOL_MAC
+    wol_message = ("⚡ Signal de réveil envoyé. Le PC répond en ~30 s ; appuie sur 🔄 ensuite "
+                   "(ou attends le prochain relevé, 30 s).")
 
     def __init__(self, bot):
         self.bot = bot
@@ -331,17 +342,17 @@ class Pc(commands.Cog):
 
     async def _collect(self, maj=False):
         """maj=True (bouton 🔄) : le PC refait aussi la recherche des mises à jour (~30 s de plus)."""
-        cmd = self.bot.cfg.pc_status_cmd + (" --maj" if maj else "")
+        cmd = self.bot.cfg.pc_status_cmd + self.option + (" --maj" if maj else "")
         try:
             raw = await run_readonly(self.bot.cfg, cmd, timeout=180 if maj else 100)
         except Exception as e:  # noqa: BLE001 — hyperviseur injoignable ≠ PC éteint
             self.last_error = f"SSH hyperviseur : {e}"
-            log.warning("pc: lecture impossible: %s", e)
+            log.warning("%s: lecture impossible: %s", self.prefixe, e)
             return None
         res = parse(raw)
         if res is None:
             self.last_error = "sortie de pc-status vide ou illisible"
-            log.warning("pc: %s", self.last_error)
+            log.warning("%s: %s", self.prefixe, self.last_error)
             return None
         self.last_error = None
         return res
@@ -352,7 +363,7 @@ class Pc(commands.Cog):
         return {"materiel": s.get("materiel"), "reseau": s.get("reseau")}
 
     async def _publish(self, res, stale=None):
-        msgs = dict(self.bot.state.get("pc_msgs") or {})
+        msgs = dict(self.bot.state.get(self.cle_msgs) or {})
         for quoi, cid in self._salons().items():
             if not cid:
                 continue
@@ -364,11 +375,11 @@ class Pc(commands.Cog):
                     log.warning("pc: salon #%s injoignable: %s", quoi, e)
                     continue
             view = getattr(self, "views", {}).get(quoi)
-            _m, mid = await pin_edit(ch, build(res, quoi, stale=stale), message_id=msgs.get(str(cid)),
-                                     view=view, label=f"#{quoi} (PC)", log=log)
+            _m, mid = await pin_edit(ch, build(res, quoi, stale=stale, nom=self.titre), message_id=msgs.get(str(cid)),
+                                     view=view, label=f"#{quoi} ({self.prefixe})", log=log)
             if mid and msgs.get(str(cid)) != mid:
                 msgs[str(cid)] = mid
-                self.bot.state.set("pc_msgs", msgs)
+                self.bot.state.set(self.cle_msgs, msgs)
 
     async def _tour(self, maj=False):
         res = await self._collect(maj)
@@ -378,7 +389,7 @@ class Pc(commands.Cog):
             return False
         prev = (self._last or {}).get("etat")
         if prev and prev != res["etat"]:
-            log.info("pc: %s -> %s", prev, res["etat"])
+            log.info("%s: %s -> %s", self.prefixe, prev, res["etat"])
         await self._publish(res)
         self._last, self._last_ok = res, time.time()
         return True
@@ -397,5 +408,17 @@ class Pc(commands.Cog):
         await self.bot.wait_until_ready()
 
 
+class Pc2(Pc):
+    """PC2 (PC-Nico, 10.3.10.11) : sa carte 10G X520 n'a pas de WoL, réveil par la Realtek 2.5G."""
+    titre = "🖥️ PC2 de Nico"
+    prefixe = "pc2"
+    option = " --pc2"
+    cle_msgs = "pc2_msgs"
+    wol_mac = "d8:bb:c1:03:36:c9"
+    wol_message = ("⚡ Signal de réveil envoyé à PC2. Il ne peut l'entendre que si la prise réseau **2.5G** de sa "
+                   "carte mère est câblée au SODOLA (réveil pas encore testé). Appuie sur 🔄 dans 1 min.")
+
+
 async def setup(bot):
     await bot.add_cog(Pc(bot))
+    await bot.add_cog(Pc2(bot))

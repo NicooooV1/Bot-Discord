@@ -114,3 +114,21 @@ class TestWol(unittest.TestCase):
         self.assertEqual(len(p), 102)
         self.assertEqual(p[:6], b"\xff" * 6)
         self.assertEqual(p[6:12], bytes.fromhex("d843ae67257b"))
+
+
+class TestPc2(unittest.IsolatedAsyncioTestCase):
+    async def test_boutons_et_reveil_separes(self):
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        v1, v2 = pc.PcView(pc.Pc(NS())), pc.PcView(pc.Pc2(NS()))
+        self.assertEqual({c.custom_id for c in v1.children}, {"pc:refresh", "pc:wake"})
+        self.assertEqual({c.custom_id for c in v2.children}, {"pc2:refresh", "pc2:wake"})
+        self.assertTrue(v2.is_persistent())
+        self.assertNotEqual(v1.cog.wol_mac, v2.cog.wol_mac)
+        self.assertIn("PC2", pc.build(res("eteint"), "materiel", now=NOW, nom=pc.Pc2.titre).title)
+        # le rôle O reste exigé pour allumer PC2 (la porte compare l'identifiant du bouton)
+        itx = NS(client=NS(cfg=None), data={"custom_id": "pc2:wake"}, response=mock.AsyncMock())
+        with mock.patch.object(pc, "is_breakglass", return_value=False), \
+                mock.patch.object(pc, "tier_of", return_value="M"), mock.patch.object(pc, "log_refusal"):
+            self.assertFalse(await v2.interaction_check(itx))
+        itx.response.send_message.assert_awaited_once()
