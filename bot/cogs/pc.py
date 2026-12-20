@@ -16,7 +16,7 @@ CE QUE FAIT CE COG
     il survit donc aux redémarrages du bot.
 
 CE QU'IL NE FAIT PAS
-  - aucune autre action sur le PC que les boutons « ⏻ Éteindre » (20/12, confirmation, clé admin
+  - aucune autre action sur le PC que les boutons « 🔌 Éteindre » (20/12, confirmation, clé admin
     de l'hyperviseur via `pc-status --eteindre`) et « ⚡ Allumer le PC » de #materiel (19/12) :
     paquet Wake-on-LAN (diffusion UDP 10.3.10.255:9, règle dédiée dans 106.fw) vers la prise
     2.5G Realtek de la carte mère, réservé au rôle **O** de R820 (+ 2FA) ;
@@ -56,7 +56,7 @@ class PcView(GatedView):
     """Boutons du message « PC de Nico » (Nico 19/12) :
       🔄 Rafraîchir — porte « read » (+ 2FA), relevé immédiat ; dans #materiel ET #reseau ;
       ⚡ Allumer le PC — rôle **O** de R820 SEUL (ou break-glass), #materiel seulement ;
-      ⏻ Éteindre le PC — idem + confirmation (Nico 20/12), `pc-status --eteindre` sur l'hyperviseur."""
+      🔌 Éteindre le PC — idem + confirmation (Nico 20/12), `pc-status --eteindre` sur l'hyperviseur."""
     gate = "read"
 
     def __init__(self, cog, wake=True):
@@ -104,7 +104,7 @@ class PcView(GatedView):
         await itx.response.send_message(
             self.cog.wol_message, ephemeral=True)
 
-    @discord.ui.button(label="Éteindre le PC", emoji="⏻", style=discord.ButtonStyle.danger,
+    @discord.ui.button(label="Éteindre le PC", emoji="🔌", style=discord.ButtonStyle.danger,
                        custom_id="pc:shutdown")
     async def shutdown(self, itx, _button):
         if (self.cog._last or {}).get("etat") == "eteint":
@@ -112,7 +112,7 @@ class PcView(GatedView):
             return
         cv = ConfirmView(itx.user.id)
         await itx.response.send_message(
-            f"⏻ Éteindre **{self.cog.titre}** maintenant ? Arrêt forcé : le travail non enregistré "
+            f"🔌 Éteindre **{self.cog.titre}** maintenant ? Arrêt forcé : le travail non enregistré "
             "et une partie en cours sont perdus.", view=cv, ephemeral=True)
         cv.message = await itx.original_response()
         await cv.wait()
@@ -129,7 +129,7 @@ class PcView(GatedView):
         log.info("%s: extinction demandée par %s -> %s", self.cog.prefixe, who, r)
         self.cog.bot.audit.record(user=who, action="pc-eteindre", target=self.cog.prefixe,
                                   result="ok" if r.get("ok") else f"échec {r.get('erreur')}")
-        await itx.followup.send("⏻ Arrêt envoyé. Le message passera à « ⚫ éteint » au prochain relevé (≤ 30 s)."
+        await itx.followup.send("🔌 Arrêt envoyé. Le message passera à « ⚫ éteint » au prochain relevé (≤ 30 s)."
                                 if r.get("ok") else f"❌ Extinction impossible : `{_s(r.get('erreur'), 200)}`",
                                 ephemeral=True)
 
