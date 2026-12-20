@@ -121,8 +121,9 @@ class TestPc2(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace as NS
         from unittest import mock
         v1, v2 = pc.PcView(pc.Pc(NS())), pc.PcView(pc.Pc2(NS()))
-        self.assertEqual({c.custom_id for c in v1.children}, {"pc:refresh", "pc:wake"})
-        self.assertEqual({c.custom_id for c in v2.children}, {"pc2:refresh", "pc2:wake"})
+        self.assertEqual({c.custom_id for c in v1.children}, {"pc:refresh", "pc:wake", "pc:shutdown"})
+        self.assertEqual({c.custom_id for c in v2.children}, {"pc2:refresh", "pc2:wake", "pc2:shutdown"})
+        self.assertEqual({c.custom_id for c in pc.PcView(pc.Pc(NS()), wake=False).children}, {"pc:refresh"})
         self.assertTrue(v2.is_persistent())
         self.assertNotEqual(v1.cog.wol_mac, v2.cog.wol_mac)
         self.assertIn("PC2", pc.build(res("eteint"), "materiel", now=NOW, nom=pc.Pc2.titre).title)
@@ -131,4 +132,6 @@ class TestPc2(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(pc, "is_breakglass", return_value=False), \
                 mock.patch.object(pc, "tier_of", return_value="M"), mock.patch.object(pc, "log_refusal"):
             self.assertFalse(await v2.interaction_check(itx))
-        itx.response.send_message.assert_awaited_once()
+            itx.data = {"custom_id": "pc2:shutdown"}  # idem pour éteindre
+            self.assertFalse(await v2.interaction_check(itx))
+        self.assertEqual(itx.response.send_message.await_count, 2)

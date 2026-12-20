@@ -16,7 +16,8 @@ CE QUE FAIT CE COG
     il survit donc aux redémarrages du bot.
 
 CE QU'IL NE FAIT PAS
-  - aucune autre action sur le PC que le bouton « ⚡ Allumer le PC » de #materiel (19/12) :
+  - aucune autre action sur le PC que les boutons « ⏻ Éteindre » (20/12, confirmation, clé admin
+    de l'hyperviseur via `pc-status --eteindre`) et « ⚡ Allumer le PC » de #materiel (19/12) :
     paquet Wake-on-LAN (diffusion UDP 10.3.10.255:9, règle dédiée dans 106.fw) vers la prise
     2.5G Realtek de la carte mère, réservé au rôle **O** de R820 (+ 2FA) ;
   - un échec bot → hyperviseur n'est PAS « PC éteint » : le message garde le dernier état
@@ -41,6 +42,7 @@ from ..core.nodeshell import run_readonly
 from ..core.gates import GatedView
 from ..core.permissions import is_breakglass, log_refusal, tier_of
 from ..core.ui import pin_edit
+from ..views.confirm import ConfirmView
 
 WOL_MAC = "d8:43:ae:67:25:7b"        # Realtek 2.5G de la carte mère (la X520 n'a pas de WoL)
 WOL_DEST = ("10.3.10.255", 9)
@@ -53,7 +55,8 @@ def magic_packet(mac):
 class PcView(GatedView):
     """Boutons du message « PC de Nico » (Nico 19/12) :
       🔄 Rafraîchir — porte « read » (+ 2FA), relevé immédiat ; dans #materiel ET #reseau ;
-      ⚡ Allumer le PC — rôle **O** de R820 SEUL (ou break-glass), #materiel seulement."""
+      ⚡ Allumer le PC — rôle **O** de R820 SEUL (ou break-glass), #materiel seulement ;
+      ⏻ Éteindre le PC — idem + confirmation (Nico 20/12), `pc-status --eteindre` sur l'hyperviseur."""
     gate = "read"
 
     def __init__(self, cog, wake=True):
@@ -61,14 +64,16 @@ class PcView(GatedView):
         self.cog = cog
         self.refresh.custom_id = f"{cog.prefixe}:refresh"  # un jeu d'identifiants par PC
         self.wake.custom_id = f"{cog.prefixe}:wake"
+        self.shutdown.custom_id = f"{cog.prefixe}:shutdown"
         if not wake:
             self.remove_item(self.wake)
+            self.remove_item(self.shutdown)
 
     async def interaction_check(self, itx) -> bool:
         cfg = itx.client.cfg
-        if (getattr(itx, "data", None) or {}).get("custom_id") == self.wake.custom_id \
+        if (getattr(itx, "data", None) or {}).get("custom_id") in (self.wake.custom_id, self.shutdown.custom_id) \
                 and not (is_breakglass(cfg, itx) or tier_of(cfg, itx, None) == "O"):
-            log_refusal(itx, "role", "PcView: rôle O R820 requis pour allumer")
+            log_refusal(itx, "role", "PcView: rôle O R820 requis pour allumer/éteindre")
             await itx.response.send_message("🔒 Réservé au rôle **O** de R820.", ephemeral=True)
             return False
         return await super().interaction_check(itx)
@@ -98,6 +103,35 @@ class PcView(GatedView):
         log.info("%s: réveil (WoL) demandé par %s (%s)", self.cog.prefixe, itx.user, itx.user.id)
         await itx.response.send_message(
             self.cog.wol_message, ephemeral=True)
+
+    @discord.ui.button(label="Éteindre le PC", emoji="⏻", style=discord.ButtonStyle.danger,
+                       custom_id="pc:shutdown")
+    async def shutdown(self, itx, _button):
+        if (self.cog._last or {}).get("etat") == "eteint":
+            await itx.response.send_message("Le PC est déjà éteint.", ephemeral=True)
+            return
+        cv = ConfirmView(itx.user.id)
+        await itx.response.send_message(
+            f"⏻ Éteindre **{self.cog.titre}** maintenant ? Arrêt forcé : le travail non enregistré "
+            "et une partie en cours sont perdus.", view=cv, ephemeral=True)
+        cv.message = await itx.original_response()
+        await cv.wait()
+        if not cv.value:
+            await itx.followup.send("Annulé.", ephemeral=True)
+            return
+        who = f"{itx.user}({itx.user.id})"
+        try:
+            raw = await run_readonly(itx.client.cfg, self.cog.bot.cfg.pc_status_cmd + self.cog.option + " --eteindre",
+                                     timeout=40)
+            r = json.loads(raw.strip().splitlines()[-1])
+        except Exception as e:  # noqa: BLE001
+            r = {"ok": False, "erreur": f"hyperviseur : {e}"}
+        log.info("%s: extinction demandée par %s -> %s", self.cog.prefixe, who, r)
+        self.cog.bot.audit.record(user=who, action="pc-eteindre", target=self.cog.prefixe,
+                                  result="ok" if r.get("ok") else f"échec {r.get('erreur')}")
+        await itx.followup.send("⏻ Arrêt envoyé. Le message passera à « ⚫ éteint » au prochain relevé (≤ 30 s)."
+                                if r.get("ok") else f"❌ Extinction impossible : `{_s(r.get('erreur'), 200)}`",
+                                ephemeral=True)
 
 
 log = logging.getLogger("discord-bot.pc")
