@@ -48,7 +48,7 @@ def _f(v):
         return None
 
 
-def _temp_flag(v, warn=45, crit=60):
+def _temp_flag(v, warn=65, crit=75):  # mêmes seuils que #materiel (65/75, Nico 16/12)
     v = _f(v)
     if v is None:
         return ""

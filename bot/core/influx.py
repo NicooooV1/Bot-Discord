@@ -240,8 +240,8 @@ from(bucket:"{self._b}")
     # 3 Tio qui sont des médias, et le NAS médias (aucun storage PVE) manquait (18/11).
     # On affiche donc les DISQUES de l'hôte à la place des storages dir.
     # shortcut: liste fixe ; un nouveau storage dir sur un autre montage → l'ajouter ici.
-    _HOST_DISKS = {"/": "Système / (local, local-dump)",
-                   "/mnt/media-local": "Disque local médias + VPS (sda4)",
+    _HOST_DISKS = {"/": "Système / (local)",
+                   "/mnt/media-local": "Disque local médias + VPS + local-dump (sda4)",
                    "/mnt/nas-media": "NAS — médias (volume2)"}
     _STORAGE_LABELS = {"pbs-nas": "NAS — sauvegardes PBS (volume1)"}
 

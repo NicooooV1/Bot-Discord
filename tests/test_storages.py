@@ -25,7 +25,7 @@ class TestStorages(unittest.TestCase):
         self.assertIn("local-lvm", out)
         self.assertEqual(out["NAS — médias (volume2)"]["total"], 10)
         self.assertEqual(out["NAS — sauvegardes PBS (volume1)"]["pct"], 20.0)
-        self.assertEqual(out["Disque local médias + VPS (sda4)"]["pct"], 87.0)
+        self.assertEqual(out["Disque local médias + VPS + local-dump (sda4)"]["pct"], 87.0)
 
 
 if __name__ == "__main__":

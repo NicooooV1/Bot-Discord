@@ -141,8 +141,8 @@ class Reports(commands.Cog):
         ipmi = await bot.influx.ipmi_temps()
         mx = max((v for _, v in ipmi if v is not None), default=None) if ipmi else None
         if mx is not None:
-            flag = " 🔥" if mx >= 60 else (" ⚠️" if mx >= 45 else "")
-            emb.add_field(name="Temp max", value=f"{mx:.0f}°C{flag} (seuil 60°C)", inline=True)
+            flag = " 🔥" if mx >= 75 else (" ⚠️" if mx >= 65 else "")  # seuils de #materiel
+            emb.add_field(name="Temp max", value=f"{mx:.0f}°C{flag} (seuils 65/75°C)", inline=True)
         else:
             sans_donnees.append("IPMI")
 

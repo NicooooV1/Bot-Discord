@@ -10,7 +10,7 @@ from ..core import render
 from ..core.permissions import read_check
 
 
-def _temp_flag(v, warn=45, crit=60):
+def _temp_flag(v, warn=65, crit=75):  # mêmes seuils que #materiel (65/75, Nico 16/12)
     """Marqueur de seuil pour une température (mêmes seuils que le barchart)."""
     try:
         v = float(v)
@@ -100,12 +100,12 @@ class Hardware(commands.Cog):
         labels = [d[0][:14] for d in data]
         vals = [d[1] for d in data]
         file = await asyncio.to_thread(render.barchart, "Températures (°C)", "°C",
-                                       labels, vals, 45, 60, "temps.png")
+                                       labels, vals, 65, 75, "temps.png")
         hottest = max(data, key=lambda x: x[1])
         emb = discord.Embed(
             title="🌡️ Températures",
             description=f"Max: **{hottest[0]}** {hottest[1]:.0f}°C{_temp_flag(hottest[1])} "
-                        f"(seuils 45/60°C)", color=fmt.BLURPLE)
+                        f"(seuils 65/75°C)", color=fmt.BLURPLE)
         if file:
             emb.set_image(url="attachment://temps.png")
             await itx.followup.send(embed=emb, file=file)

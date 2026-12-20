@@ -80,6 +80,9 @@ SYNO_SUP_CHANNELS = [
 ]
 
 
+# ID fixe de la restauration d essai (/usr/local/bin/test-restauration.sh, TMPID=990)
+TEST_RESTAURATION_VMID = 990
+
 class Provision(commands.Cog):
     # Cycles de `reconcile` (5 min) pendant lesquels un salon doit rester SANS invité
     # PVE avant d'être supprimé. 3 -> ~15 min : assez pour absorber une lecture PVE
@@ -1101,6 +1104,11 @@ class Provision(commands.Cog):
             # Modèles Proxmox (template=1, ex. les tpl-* que Convoy clone pour créer les VPS) : jamais de salon
             # (Nico 07/11 : « trop visibles sur discord »). Leurs salons existants partent par _sweep_ghost_channels.
             if r.get("template"):
+                continue
+            # Copie jetable de test-restauration.sh (ID 990, vit quelques minutes) : jamais de salon.
+            # Sinon son salon, créé puis détaché avant de recevoir l emoji de statut, n est plus reconnu
+            # par _sweep_ghost_channels et reste orphelin (#vm-990, #test-restauration-132 du 15/12).
+            if int(r["vmid"]) == TEST_RESTAURATION_VMID:
                 continue
             # VPS des clients : Convoy les crée tous dans le pool PVE « vps » (son jeton n'a VM.Allocate que là).
             # 07/11 : pas de salon ; 07/12 (Nico) : salon dans « Hébergement R820 » (privé), jamais dans Gestion.

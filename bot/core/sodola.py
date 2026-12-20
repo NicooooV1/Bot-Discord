@@ -7,7 +7,7 @@ Le switch n'a pas de SNMP : on lit `info.cgi` (uptime, état/vitesse des ports) 
 """
 import re
 
-PORTS = {1: "eno1 LAN", 2: "eno2 invité", 3: "libre", 4: "libre", 5: "NAS", 6: "port 6", 7: "invité", 8: "iDRAC", 9: "SFP+"}
+PORTS = {1: "eno1 LAN", 2: "eno2 invité", 3: "invité", 4: "invité", 5: "NAS", 6: "PC (WoL)", 7: "invité", 8: "iDRAC", 9: "SFP+"}  # 3/4 en VLAN50 depuis le 20/12
 
 _LIGNE_STATS = re.compile(
     r"<td>Port (\d+)</td>\s*<td>(\w+)</td>\s*<td>Link (Up|Down)</td>\s*"
