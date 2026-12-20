@@ -110,7 +110,10 @@ class Loki:
         rendue (curseur sans perte). None = requête en échec (≠ liste vide)."""
         params = {
             "query": logql,
-            "start": str(int(start_ns)),
+            # +500 ns : les curseurs viennent d'un float (arrondi jusqu'à ~400 ns trop tôt) ; sans
+            # cette marge la dernière ligne est relue sans fin (spam #hebergement-logs, 20/12).
+            # shortcut: une ligne à < 1 µs de la précédente serait sautée, passer _parse_result en ns entières si ça compte
+            "start": str(int(start_ns) + 500),
             "end": str(int(time.time() * 1e9)),
             "limit": str(limit),
             "direction": "forward",
