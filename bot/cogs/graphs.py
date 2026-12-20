@@ -197,7 +197,7 @@ class Graphs(commands.Cog):
 
     # ------------------------------------------------------------- /graph
 
-    @app_commands.command(description="Graphe d'une métrique pour un conteneur, une VM ou un hôte (R820 & Aveyron).")
+    @app_commands.command(description="Graphe d'une métrique pour un conteneur, une VM ou l'hôte R820.")
     @app_commands.describe(metric="Métrique", target="Conteneur, VM ou hôte", range="Période")
     @app_commands.choices(metric=METRICS, range=RANGES)
     @app_commands.autocomplete(target=target_autocomplete)

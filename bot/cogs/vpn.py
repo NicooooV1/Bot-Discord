@@ -1,11 +1,11 @@
-"""#vpn — état des VPN WireGuard du R820 (wg-vpn nomades / wg-avy site-à-site Aveyron).
+"""#vpn — état du VPN WireGuard du R820 (wg-vpn, pairs nomades).
 
 Demande Nico 2026-08-30 : « obtenir les informations VPN sur le bot Discord, un salon dédié :
 état de chaque connexion, ping, latence et utilisation, un maximum d'information ».
 
 CONTEXTE (règle Nico du même jour) : TOUS les VPN se terminent en priorité sur le WireGuard
-du R820 (`wg-vpn` udp/39671 pour les pairs nomades Pierre + PC de Nico, `wg-avy` udp/39672
-pour le site-à-site Aveyron). Depuis le 13/12/2026, le VPN du MikroTik (wg0 + bascule
+du R820 (`wg-vpn` udp/39671 pour les pairs nomades Pierre + PC de Nico ; le site-à-site
+Aveyron `wg-avy` est COUPÉ depuis le 20/12/2026, demande Nico). Depuis le 13/12/2026, le VPN du MikroTik (wg0 + bascule
 netwatch) est SUPPRIMÉ : le R820 est le SEUL point d'entrée, il n'y a plus de « secours ».
 Le MikroTik n'est plus lu que pour l'IP WAN (`/ip cloud`).
 
@@ -17,10 +17,10 @@ CE QUE FAIT CE COG
     `106.fw` n'autorise d'ailleurs pas 10.3.0.1) ;
   - tient à jour UN message épinglé dans #vpn (🔒 Lock R820, décision finale Nico 2026-08-30) : mode, chaque pair (connecté /
     dernier handshake / jamais vu), endpoint, ping min/moy/max + perte, volumes rx/tx cumulés
-    et débit instantané (delta entre deux relevés), hub Aveyron, IP WAN et cohérence DNS `nicov1.fr` ;
+    et débit instantané (delta entre deux relevés), IP WAN et cohérence DNS `nicov1.fr` ;
   - poste dans #logs-vpn (🔒 Lock R820 — le VPN est un service du R820) un ÉVÉNEMENT à chaque transition : pair qui se connecte / dont le
-    handshake devient ancien, changement d'endpoint, wg-vpn absent, hub Aveyron (dé)connecté, DNS ≠ WAN ;
-  - relaie dans #alertes (edge-trigger + snooze) : hub Aveyron sans handshake récent, DNS public ≠ IP WAN ;
+    handshake devient ancien, changement d'endpoint, wg-vpn absent, DNS ≠ WAN ;
+  - relaie dans #alertes (edge-trigger + snooze) : DNS public ≠ IP WAN ;
   - `/vpn` : le même tableau à la demande (éphémère).
 
 CE QUE CE COG NE FAIT PAS
@@ -58,7 +58,7 @@ log = logging.getLogger("discord-bot.vpn")
 # trafic passe (REKEY_AFTER_TIME 120 s) ; 3 min sans handshake = plus de trafic (observé,
 # c'est aussi le seuil que `vpn-status` applique à `connected`).
 CONNECTED_S = 180
-IFACES = ("wg-vpn", "wg-avy")
+IFACES = ("wg-vpn",)  # wg-avy (Aveyron) coupé le 20/12/2026
 
 
 # ============================================================ fonctions pures (testées)
@@ -156,9 +156,7 @@ def alerts_from(data):
     """Niveaux d'alerte (#alertes) déduits d'un relevé : clé -> 'warn' | 'crit' | None."""
     if not data:
         return {}
-    hub = next(iter(peers(data, "wg-avy")), None)
     return {
-        "vpn_avy_down": "crit" if (hub is None or not hub.get("connected")) else None,
         "vpn_dns_wan": "warn" if data.get("dns_matches_wan") is False else None,
     }
 
@@ -206,7 +204,7 @@ def build_embed(data, rate_map, *, poll_s, stale=None):
     """Tableau #vpn. `stale` = (âge en s, erreur) si le dernier relevé a échoué."""
     mode = mode_of(data)
     if mode == "primaire":
-        color, mt_txt = fmt.GREEN, "🟢 **PRIMAIRE** — les VPN se terminent sur le R820 (`wg-vpn`/`wg-avy`), le routeur CT140 relaie udp/39671."
+        color, mt_txt = fmt.GREEN, "🟢 **PRIMAIRE** — le VPN se termine sur le R820 (`wg-vpn`), le routeur CT140 relaie udp/39671."
     else:
         color, mt_txt = fmt.GREY, "⚪ mode **indéterminé** (`wg-vpn` absent sur le R820)."
     emb = discord.Embed(title=f"🛡️ VPN WireGuard — mode {mode.upper()}", color=color)
@@ -220,15 +218,12 @@ def build_embed(data, rate_map, *, poll_s, stale=None):
         lines.append(f"⚠️ **Lecture impossible** depuis {fmt.humanize_duration(stale[0])} ({_safe(stale[1], 60)}) — état ci-dessous = dernier relevé réussi.")
     emb.description = "\n".join(lines)
 
-    for iface, port_lbl in (("wg-vpn", "🧭"), ("wg-avy", "🏔️")):
+    for iface, port_lbl in (("wg-vpn", "🧭"),):
         sec = data.get(iface) or {}
         if not sec.get("present"):
             emb.add_field(name=f"{port_lbl} {iface}", value="interface absente sur le R820", inline=False)
             continue
         rows = [peer_line(iface, p, rate_map.get(peer_key(iface, p))) for p in sec.get("peers") or []]
-        if iface == "wg-avy":
-            av = data.get("aveyron") or {}
-            rows.append("hub `10.99.0.1` " + _ping_txt(av.get("hub_10.99.0.1")) + " · PVE `10.0.10.10` " + _ping_txt(av.get("pve_10.0.10.10")))
         n_on = sum(1 for p in sec.get("peers") or [] if p.get("connected"))
         emb.add_field(name=f"{port_lbl} {sec.get('label', iface)} — `{iface}` udp/{sec.get('listen_port')} · {n_on}/{len(sec.get('peers') or [])} connecté(s)",
                       value=("\n".join(rows) or "aucun pair")[:1024], inline=False)
@@ -337,7 +332,7 @@ class Vpn(commands.Cog):
         """#vpn (tableau épinglé) — 🔒 Lock R820 (décision finale Nico 2026-08-30 soir)."""
         return await self._managed_channel(
             "vpn", "vpn_msg", channels.lock_category,
-            "🛡️ VPN WireGuard : tableau épinglé (pairs nomades wg-vpn, site-à-site Aveyron wg-avy, "
+            "🛡️ VPN WireGuard : tableau épinglé (pairs nomades wg-vpn, "
             "R820 seul). Événements dans #logs-vpn. Lecture seule.",
             "état des VPN")
 
@@ -403,9 +398,6 @@ class Vpn(commands.Cog):
             self._alerts.clear(key)
 
     ALERT_TEXT = {
-        "vpn_avy_down": ("🔴 Site-à-site Aveyron sans handshake récent",
-                         f"`wg-avy` n'a pas de handshake depuis plus de {CONNECTED_S} s avec le hub 82.66.8.226 : "
-                         "supervision Aveyron, NFS média et bot multi-cluster impactés."),
         "vpn_dns_wan": ("⚠️ nicov1.fr ≠ IP WAN",
                         "Le DNS public ne pointe plus sur l'IP WAN de la Bbox : les clients nomades "
                         "(endpoint `nicov1.fr:39671`) ne trouveront plus le serveur. DynHost / IP Bbox à vérifier."),

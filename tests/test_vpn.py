@@ -29,19 +29,12 @@ SAMPLE = {
         {"name": "nico-pc3", "pubkey_short": "TUBWLWs/…", "endpoint": None, "allowed_ips": "10.3.99.5/32",
          "tunnel_ip": "10.3.99.5", "handshake_age_s": 7200, "connected": False, "rx_bytes": 10, "tx_bytes": 20, "keepalive_s": None},
     ]},
-    "wg-avy": {"present": True, "label": "Site-à-site Aveyron", "listen_port": 39672, "pubkey_short": "vkm3cMpW…", "peers": [
-        {"name": "Hub Aveyron", "pubkey_short": "n6ymo7fa…", "endpoint": "82.66.8.226:13231",
-         "allowed_ips": "10.99.0.0/24,10.0.10.0/24", "tunnel_ip": "10.99.0.1", "handshake_age_s": 65, "connected": True,
-         "rx_bytes": 1531533928, "tx_bytes": 16163079852, "keepalive_s": 25,
-         "ping": {"loss_pct": 0, "min_ms": 30.8, "avg_ms": 32.1, "max_ms": 33.5}}]},
     "mikrotik": {"reachable": True, "netwatch_status": "up", "dstnat_enabled": True, "dstnat_packets": 2,
                  "route_vpn_via": "R820", "hub_peer_enabled": False, "uptime": "3d3h", "wan_ip": "5.48.38.244",
                  "wg0_input_packets": 2, "wg0_peers": [
                      {"disabled": True, "name": "Hub Aveyron", "endpoint": "82.66.8.226:13231", "rx": "124", "tx": "180", "last_handshake": "16s"},
                      {"disabled": False, "name": "pierre-mac", "allowed": "10.3.99.3/32", "rx": "25.4KiB", "tx": "68.8KiB", "last_handshake": "4m18s"},
                      {"disabled": False, "name": "nico-win", "allowed": "10.3.99.2/32", "rx": "0", "tx": "0"}]},
-    "aveyron": {"hub_10.99.0.1": {"loss_pct": 0, "min_ms": 30.7, "avg_ms": 31.0, "max_ms": 31.4},
-                "pve_10.0.10.10": {"loss_pct": 0, "min_ms": 31.0, "avg_ms": 31.5, "max_ms": 32.0}},
     "public_dns_nicov1": "5.48.38.244", "dns_matches_wan": True, "duration_s": 4.7,
 }
 
@@ -107,8 +100,8 @@ class TestDebits(unittest.TestCase):
     def test_compteurs_reinitialises_donne_none(self):
         cur = copy.deepcopy(SAMPLE)
         cur["ts"] += 60
-        cur["wg-avy"]["peers"][0]["rx_bytes"] = 5  # restart de wg-avy
-        self.assertIsNone(v.rates(SAMPLE, cur)["wg-avy/Hub Aveyron"])
+        cur["wg-vpn"]["peers"][1]["rx_bytes"] = 5  # restart de wg-vpn
+        self.assertIsNone(v.rates(SAMPLE, cur)["wg-vpn/nico-pc2"])
 
     def test_dt_nul_ou_negatif(self):
         self.assertEqual(v.rates(SAMPLE, SAMPLE), {})
@@ -118,17 +111,17 @@ class TestAlertes(unittest.TestCase):
     def test_nominal_aucune_alerte(self):
         self.assertEqual(set(v.alerts_from(SAMPLE).values()), {None})
 
-    def test_hub_sans_handshake_est_critique(self):
-        d = copy.deepcopy(SAMPLE)
-        d["wg-avy"]["peers"][0].update({"connected": False, "handshake_age_s": 900})
-        self.assertEqual(v.alerts_from(d)["vpn_avy_down"], "crit")
+    def test_aveyron_coupe_n_alerte_plus(self):
+        # wg-avy supprimé le 20/12/2026 : son absence ne doit déclencher aucune alerte
+        self.assertNotIn("vpn_avy_down", v.alerts_from(SAMPLE))
+        self.assertNotIn("wg-avy", SAMPLE)
 
     def test_mikrotik_injoignable_n_alerte_plus_et_dns(self):
         d = copy.deepcopy(SAMPLE)
         d["mikrotik"] = {"reachable": False, "error": "SSH MikroTik KO"}
         d["dns_matches_wan"] = False
         a = v.alerts_from(d)
-        self.assertEqual(set(a), {"vpn_avy_down", "vpn_dns_wan"})  # VPN MikroTik supprimé le 13/12
+        self.assertEqual(set(a), {"vpn_dns_wan"})  # VPN MikroTik supprimé le 13/12, Aveyron le 20/12
         self.assertEqual(a["vpn_dns_wan"], "warn")
 
     def test_dns_inconnu_n_alerte_pas(self):
@@ -183,11 +176,12 @@ class TestEmbed(unittest.TestCase):
         self.assertIn("PRIMAIRE", emb.title)
         self.assertEqual(emb.color.value, v.fmt.GREEN)
         names = [f.name for f in emb.fields]
-        self.assertEqual(len(names), 2)
+        self.assertEqual(len(names), 1)
         self.assertTrue(any("wg-vpn" in n and "1/3" in n for n in names))
-        self.assertTrue(any("wg-avy" in n and "1/1" in n for n in names))
         blob = emb.title + emb.description + emb.footer.text + "".join(f.name + f.value for f in emb.fields)
         self.assertNotIn("MikroTik", blob)
+        self.assertNotIn("Aveyron", blob)
+        self.assertNotIn("wg-avy", blob)
         self.assertNotIn("secours", blob.lower())
         self.assertIn("5.48.38.244", emb.description)
 
