@@ -43,6 +43,10 @@ class T(unittest.TestCase):
         self.assertIn("Procédure", m.embed_panne(KO[0]).fields[0].value)
         self.assertEqual(m.embed_panne(dict(KO[1], ok=False)).fields, [])
         self.assertIn("rétabli", m.embed_retabli(OK[0]).title)
+        from datetime import datetime, timezone
+        d = m.embed_retabli(OK[0], datetime(2026, 12, 21, 20, 25, tzinfo=timezone.utc), datetime(2026, 12, 21, 20, 33, tzinfo=timezone.utc)).description
+        self.assertIn("<t:1797884700:t> à <t:1797885180:t>", d)
+        self.assertTrue(d.startswith("en marche"))
 
 
 if __name__ == "__main__":

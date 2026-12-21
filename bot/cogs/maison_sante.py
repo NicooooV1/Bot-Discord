@@ -6,7 +6,8 @@ réglages posés le 19/12 (remise à zéro, mise à jour du firmware).
 
 CE QUE FAIT CE COG
   - toutes les 2 min, lance `maison-status` SUR L'HYPERVISEUR (lecture seule) ;
-  - une vérification en échec 2 fois de suite (≈ 4 min) → UNE alerte ; retour à la normale → UN message « rétabli » ;
+  - une vérification en échec 2 fois de suite (≈ 4 min) → UNE alerte ; retour à la normale → l'alerte est MODIFIÉE
+    en « rétabli » (vert, heures de panne) au lieu d'un 2e message (Nico 21/12) ;
   - épingle une fois dans le salon urgent la procédure de secours (que faire si le serveur est éteint).
 CE QU'IL NE FAIT PAS
   - il ne répare rien ;
@@ -79,9 +80,13 @@ def embed_panne(c):
     return e
 
 
-def embed_retabli(c):
+def embed_retabli(c, debut=None, fin=None):
+    """debut/fin : datetimes de l'alerte et du retour (affichés à l'heure locale de chacun par Discord)."""
+    d = c.get("detail") or ""
+    if debut and fin:
+        d = f"{d}\nEn panne de <t:{int(debut.timestamp())}:t> à <t:{int(fin.timestamp())}:t>".strip()
     return discord.Embed(title=f"✅ Maison : {c.get('titre') or c['id']} — rétabli",
-                         colour=discord.Colour.green(), description=c.get("detail") or "")
+                         colour=discord.Colour.green(), description=d)
 
 
 # ============================================================ cog
@@ -116,6 +121,17 @@ class MaisonSante(commands.Cog):
         except Exception as e:  # noqa: BLE001 — sans droit d'épingler, on réessaie au prochain tour
             log.warning("maison_sante: épinglage impossible: %s", e)
 
+    async def _retablir(self, ch, c, mid):
+        """Corrige l'alerte d'origine en « rétabli » ; message introuvable (supprimé, alerte d'avant le 21/12) → nouveau message."""
+        if mid:
+            try:
+                m = await ch.fetch_message(mid)
+                await m.edit(embed=embed_retabli(c, m.created_at, discord.utils.utcnow()))
+                return
+            except Exception as e:  # noqa: BLE001
+                log.info("maison_sante: alerte %s non modifiable (%s) : nouveau message", mid, e)
+        await ch.send(embed=embed_retabli(c), allowed_mentions=discord.AllowedMentions.none())
+
     @tasks.loop(seconds=120)
     async def poll(self):
         try:
@@ -134,10 +150,13 @@ class MaisonSante(commands.Cog):
         await self._epingler(ch, st)
         a_alerter, retablis, st["compteurs"], st["alertes"] = evaluer(
             checks, st.get("compteurs") or {}, st.get("alertes") or [])
+        msgs = dict(st.get("messages") or {})  # id de vérif -> id du message d'alerte, pour le corriger au retour
         for c in a_alerter:
-            await ch.send(embed=embed_panne(c), allowed_mentions=discord.AllowedMentions.none())
+            m = await ch.send(embed=embed_panne(c), allowed_mentions=discord.AllowedMentions.none())
+            msgs[c["id"]] = m.id
         for c in retablis:
-            await ch.send(embed=embed_retabli(c), allowed_mentions=discord.AllowedMentions.none())
+            await self._retablir(ch, c, msgs.pop(c["id"], None))
+        st["messages"] = msgs
         self.bot.state.set("maison_sante", st)
 
     @poll.before_loop
