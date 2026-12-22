@@ -256,7 +256,10 @@ def champs_materiel(d):
               f"BIOS **{_s(c.get('bios'), 20)}** du {_s(c.get('bios_date'), 12)}"
               + (f"\nDémarré <t:{int(boot)}:R>" if boot else ""), True))
     cpu = d.get("cpu") or {}
-    tc, pw = _cap(d, "Temperature", "Core (Tctl/Tdie)"), _cap(d, "Power", "Package")
+    tc = _cap(d, "Temperature", "Core (Tctl/Tdie)")  # AMD (PC1, PC2)
+    tc = tc if tc is not None else _cap(d, "Temperature", "CPU Package")  # Intel (portable, 22/12)
+    pw = _cap(d, "Power", "Package")
+    pw = pw if pw is not None else _cap(d, "Power", "CPU Package")
     temp = "Température : capteurs indisponibles" if tc is None else \
         f"Température **{tc:.0f} °C**" + (f" · {pw:.0f} W" if pw is not None else "")
     f.append(("Processeur", f"{_s(cpu.get('nom'))}\n{cpu.get('coeurs', '?')} cœurs / {cpu.get('threads', '?')} threads\n"

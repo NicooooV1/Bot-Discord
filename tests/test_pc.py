@@ -167,3 +167,9 @@ class TestSecu(unittest.TestCase):
         c = pc.champ_secu(s)
         self.assertIn("Wazuh : relevé impossible", c)
         self.assertIn("MeshCentral : poste absent", c)
+
+
+class TestIntel(unittest.TestCase):
+    def test_temperature_intel(self):
+        d = dict(DERNIER, capteurs=[{"t": "Temperature", "n": "CPU Package", "v": 41}, {"t": "Power", "n": "CPU Package", "v": 7}])
+        self.assertIn("Température **41 °C** · 7 W", texte(pc.build(res("allume", dernier=d), "materiel", now=NOW)))
