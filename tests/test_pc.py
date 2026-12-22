@@ -125,8 +125,8 @@ class TestPc2(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ids(v1), {"pc:refresh", "pc:wake", "pc:shutdown"})
         self.assertEqual(ids(v2), {"pc2:refresh", "pc2:wake", "pc2:shutdown"})
         self.assertIn("gotodevicename=PC-Nico", [c.url for c in v2.children if c.url][0])
-        vp = pc.PcView(pc.Portable(NS()))  # portable : 🔌 oui, ⚡ non, #materiel seul
-        self.assertEqual(ids(vp), {"portable:refresh", "portable:shutdown"})
+        vp = pc.PcView(pc.Portable(NS()))  # portable : ni ⚡ ni 🔌, #materiel seul
+        self.assertEqual(ids(vp), {"portable:refresh"})
         self.assertEqual(pc.Portable.salons, ("materiel",))
         self.assertEqual({c.custom_id for c in pc.PcView(pc.Pc(NS()), wake=False).children}, {"pc:refresh"})
         self.assertTrue(v2.is_persistent())

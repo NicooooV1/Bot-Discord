@@ -71,8 +71,10 @@ class PcView(GatedView):
             self.remove_item(self.wake)
             self.remove_item(self.shutdown)
         else:
-            if not cog.wol_mac:  # portable : pas de Wake-on-LAN (VPN), mais 🔌 Éteindre garde son sens
+            if not cog.wol_mac:  # portable : pas de Wake-on-LAN (VPN)
                 self.remove_item(self.wake)
+            if not cog.extinction:  # portable : pas de 🔌 non plus (Nico 22/12)
+                self.remove_item(self.shutdown)
             # lien (pas d'interaction, donc hors porte) : MeshCentral n'est joignable qu'en LAN/VPN
             self.add_item(discord.ui.Button(label="MeshCentral", emoji="🖱️", style=discord.ButtonStyle.link,
                                             url=MESH_URL + "?gotodevicename=" + quote(cog.mesh_nom)))
@@ -465,6 +467,7 @@ class Pc(commands.Cog):
         return res
 
     salons = ("materiel", "reseau")
+    extinction = True       # bouton 🔌 Éteindre dans #materiel
 
     def _salons(self):
         prov = getattr(self.bot.get_cog("Provision"), "prov", None) or self.bot.state.get("prov") or {}
@@ -534,7 +537,7 @@ class Pc2(Pc):
 
 
 class Portable(Pc):
-    """Portable Nico_Aliagas par le VPN (10.3.99.5) — Nico 22/12 : « la même chose sauf le wake-on-lan ».
+    """Portable Nico_Aliagas par le VPN (10.3.99.5) — Nico 22/12 : « la même chose sauf le wake-on-lan », puis « oublie le bouton éteindre ».
     #materiel seulement : le volet #reseau (carte X520, port C, ping passerelle VLAN10) n'a pas de sens via le VPN."""
     titre = "💻 Portable de Nico"
     prefixe = "portable"
@@ -543,6 +546,7 @@ class Portable(Pc):
     cle_secu = "nico_aliagas"
     mesh_nom = "Nico_Aliagas"
     wol_mac = None
+    extinction = False
     salons = ("materiel",)
 
 
