@@ -121,8 +121,10 @@ class TestPc2(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace as NS
         from unittest import mock
         v1, v2 = pc.PcView(pc.Pc(NS())), pc.PcView(pc.Pc2(NS()))
-        self.assertEqual({c.custom_id for c in v1.children}, {"pc:refresh", "pc:wake", "pc:shutdown"})
-        self.assertEqual({c.custom_id for c in v2.children}, {"pc2:refresh", "pc2:wake", "pc2:shutdown"})
+        ids = lambda v: {c.custom_id for c in v.children if c.custom_id}  # noqa: E731 — le lien MeshCentral n'en a pas
+        self.assertEqual(ids(v1), {"pc:refresh", "pc:wake", "pc:shutdown"})
+        self.assertEqual(ids(v2), {"pc2:refresh", "pc2:wake", "pc2:shutdown"})
+        self.assertIn("gotodevicename=PC-Nico", [c.url for c in v2.children if c.url][0])
         self.assertEqual({c.custom_id for c in pc.PcView(pc.Pc(NS()), wake=False).children}, {"pc:refresh"})
         self.assertTrue(v2.is_persistent())
         self.assertNotEqual(v1.cog.wol_mac, v2.cog.wol_mac)
@@ -135,3 +137,30 @@ class TestPc2(unittest.IsolatedAsyncioTestCase):
             itx.data = {"custom_id": "pc2:shutdown"}  # idem pour éteindre
             self.assertFalse(await v2.interaction_check(itx))
         self.assertEqual(itx.response.send_message.await_count, 2)
+
+
+class TestSecu(unittest.TestCase):
+    DATA = {"wazuh": {"ok": True, "agents": {"ordi-nico": {"id": "001", "etat": "Disconnected", "contact": NOW - 60,
+                                                          "alertes_jour": 3, "niveau_max": 12}}},
+            "mesh": {"ok": True, "postes": {"ordi-nico": {"connecte": False, "depuis": (NOW - 60) * 1000, "antivirus": "OK",
+                                                          "pare_feu": "Désactivé", "maj_auto": "OK", "temps_reel": True,
+                                                          "signatures": "20261221"}}}}
+
+    def test_champ_et_alertes(self):
+        s = pc.secu_du_poste(self.DATA, "ordi-nico")
+        t = texte(pc.build(res("allume"), "materiel", now=NOW, secu=s))
+        for x in ("Agent Wazuh Disconnected alors que le PC est allumé", "Agent MeshCentral déconnecté",
+                  "niveau 12", "Pare-feu Windows : Désactivé", "signatures du 21/12", "Sécurité"):
+            self.assertIn(x, t)
+        # PC éteint : agents déconnectés = normal, pas d'alerte ; #reseau : pas de champ sécurité
+        t = texte(pc.build(res("eteint"), "materiel", now=NOW, secu=s))
+        self.assertNotIn("alors que le PC est allumé", t)
+        self.assertNotIn("Sécurité", texte(pc.build(res("allume"), "reseau", now=NOW, secu=s)))
+
+    def test_erreurs(self):
+        self.assertEqual(pc.secu_du_poste(None, "x"), {})
+        self.assertIn("Relevé impossible", pc.champ_secu(pc.secu_du_poste(None, "x", "boom")))
+        s = pc.secu_du_poste({"wazuh": {"ok": False, "erreur": "CT135 : down"}, "mesh": {"postes": {}}}, "pc-nico")
+        c = pc.champ_secu(s)
+        self.assertIn("Wazuh : relevé impossible", c)
+        self.assertIn("MeshCentral : poste absent", c)

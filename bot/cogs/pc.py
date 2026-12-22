@@ -33,6 +33,7 @@ import asyncio
 import re
 import socket
 import time
+from urllib.parse import quote
 
 from discord.ext import commands, tasks
 import discord
@@ -46,6 +47,7 @@ from ..views.confirm import ConfirmView
 
 WOL_MAC = "d8:43:ae:67:25:7b"        # Realtek 2.5G de la carte mère (la X520 n'a pas de WoL)
 WOL_DEST = ("10.3.10.255", 9)
+MESH_URL = "https://mesh.nicov1.fr/"
 
 
 def magic_packet(mac):
@@ -68,6 +70,9 @@ class PcView(GatedView):
         if not wake:
             self.remove_item(self.wake)
             self.remove_item(self.shutdown)
+        else:  # lien (pas d'interaction, donc hors porte) : MeshCentral n'est joignable qu'en LAN/VPN
+            self.add_item(discord.ui.Button(label="MeshCentral", emoji="🖱️", style=discord.ButtonStyle.link,
+                                            url=MESH_URL + "?gotodevicename=" + quote(cog.mesh_nom)))
 
     async def interaction_check(self, itx) -> bool:
         cfg = itx.client.cfg
@@ -326,12 +331,70 @@ def champs_reseau(d, port_c):
     return f
 
 
-def build(res, quoi, now=None, stale=None, nom=TITRE):
-    """Embed #materiel (quoi="materiel") ou #reseau (quoi="reseau")."""
+def alertes_secu(secu, allume):
+    """Défauts Wazuh/MeshCentral/Defender d'un poste. `secu` = secu_du_poste()."""
+    out = []
+    w, m = secu.get("wazuh"), secu.get("mesh")
+    if allume and w and w.get("etat") != "Active":
+        out.append(f"Agent Wazuh {_s(w.get('etat'), 20)} alors que le PC est allumé (service WazuhSvc arrêté ?)")
+    if allume and m and not m.get("connecte"):
+        out.append("Agent MeshCentral déconnecté alors que le PC est allumé")
+    if w and (w.get("niveau_max") or 0) >= 10:
+        out.append(f"Alerte Wazuh de niveau {w['niveau_max']} aujourd'hui : voir #alertes / wazuh.nicov1.fr")
+    if m:
+        for cle, lib in (("antivirus", "Antivirus"), ("pare_feu", "Pare-feu"), ("maj_auto", "Mises à jour auto")):
+            if m.get(cle) not in (None, "OK"):
+                out.append(f"{lib} Windows : {_s(m.get(cle), 20)}")
+        if m.get("temps_reel") is False:
+            out.append("Protection en temps réel de Defender désactivée")
+    return out
+
+
+def champ_secu(secu):
+    """Champ « Sécurité » (Wazuh + MeshCentral) de #materiel."""
+    if secu.get("erreur"):
+        return f"Relevé impossible : `{_s(secu['erreur'], 120)}`"
+    lignes = []
+    w, m = secu.get("wazuh"), secu.get("mesh")
+    if w:
+        etat = "🟢 actif" if w.get("etat") == "Active" else f"⚫ {_s(w.get('etat'), 20).lower()}"
+        lignes.append(f"Wazuh : {etat} (agent {w.get('id')}"
+                      + (f", dernier contact <t:{int(w['contact'])}:R>" if w.get("contact") else "") + ")"
+                      + f"\nAlertes ≥ 7 aujourd'hui : **{w.get('alertes_jour', 0)}**"
+                      + (f" (niveau max {w['niveau_max']})" if w.get("niveau_max") else ""))
+    else:
+        lignes.append(f"Wazuh : relevé impossible (`{_s(secu['erreur_wazuh'], 80)}`)" if secu.get("erreur_wazuh")
+                      else "Wazuh : agent absent du serveur")
+    if m:
+        dep = f" <t:{int(m['depuis'] / 1000)}:R>" if m.get("depuis") else ""
+        lignes.append(f"MeshCentral : {'🟢 connecté' if m.get('connecte') else '⚫ déconnecté'}{dep}")
+        sig = m.get("signatures")
+        lignes.append(f"Windows : antivirus {_s(m.get('antivirus'), 10)} · pare-feu {_s(m.get('pare_feu'), 10)} · "
+                      f"MAJ auto {_s(m.get('maj_auto'), 10)} · temps réel {'✅' if m.get('temps_reel') else '❌'}"
+                      + (f" · signatures du {sig[6:8]}/{sig[4:6]}" if sig and len(sig) == 8 else ""))
+    else:
+        lignes.append(f"MeshCentral : relevé impossible (`{_s(secu['erreur_mesh'], 80)}`)" if secu.get("erreur_mesh")
+                      else "MeshCentral : poste absent du serveur")
+    return "\n".join(lignes)
+
+
+def secu_du_poste(data, cle, erreur=None):
+    """Sortie de secu-status → vue d'UN poste ; {} si jamais relevé (le champ n'est alors pas affiché)."""
+    if not data:
+        return {"erreur": erreur} if erreur else {}
+    w, m = data.get("wazuh") or {}, data.get("mesh") or {}
+    return {"wazuh": (w.get("agents") or {}).get(cle), "mesh": (m.get("postes") or {}).get(cle),
+            "erreur_wazuh": w.get("erreur"), "erreur_mesh": m.get("erreur")}
+
+
+def build(res, quoi, now=None, stale=None, nom=TITRE, secu=None):
+    """Embed #materiel (quoi="materiel") ou #reseau (quoi="reseau") ; `secu` = secu_du_poste(), #materiel seul."""
     now = now or int(time.time())
     titre, coul, desc = entete(res, now, stale, nom)
     d = res.get("dernier") or {}
     al = (alertes_materiel(d) if quoi == "materiel" else alertes_reseau(d)) if d else []
+    if secu and quoi == "materiel":
+        al += alertes_secu(secu, res.get("etat") == "allume")
     if al and res.get("etat") == "allume":
         coul = fmt.YELLOW
     if al:
@@ -340,6 +403,8 @@ def build(res, quoi, now=None, stale=None, nom=TITRE):
     champs = champs_materiel(d) if quoi == "materiel" else champs_reseau(d, res.get("port_c") or {})
     for champ, val, inline in (champs if d or quoi == "reseau" else []):
         emb.add_field(name=champ, value=(val or "—")[:1024], inline=inline)
+    if secu and quoi == "materiel":
+        emb.add_field(name="Sécurité (Wazuh · MeshCentral)", value=champ_secu(secu)[:1024], inline=False)
     emb.set_footer(text="Relevé toutes les 30 s (🔄 = tout de suite) via l'hyperviseur (clé SSH dédiée, lecture seule) · pc-status")
     return emb
 
@@ -351,6 +416,8 @@ class Pc(commands.Cog):
     prefixe = "pc"          # custom_id des boutons et journal
     option = ""             # ajoutée à pc-status
     cle_msgs = "pc_msgs"    # bot.state : ids des messages épinglés
+    cle_secu = "ordi-nico"  # nom (minuscules) de l'agent Wazuh / du poste MeshCentral
+    mesh_nom = "Ordi-Nico"
     wol_mac = WOL_MAC
     wol_message = ("⚡ Signal de réveil envoyé. Le PC répond en ~30 s ; appuie sur 🔄 ensuite "
                    "(ou attends le prochain relevé, 30 s).")
@@ -409,7 +476,10 @@ class Pc(commands.Cog):
                     log.warning("pc: salon #%s injoignable: %s", quoi, e)
                     continue
             view = getattr(self, "views", {}).get(quoi)
-            _m, mid = await pin_edit(ch, build(res, quoi, stale=stale, nom=self.titre), message_id=msgs.get(str(cid)),
+            sc = self.bot.get_cog("Secu")
+            secu = secu_du_poste(sc.data, self.cle_secu, sc.last_error) if sc else None
+            _m, mid = await pin_edit(ch, build(res, quoi, stale=stale, nom=self.titre, secu=secu),
+                                     message_id=msgs.get(str(cid)),
                                      view=view, label=f"#{quoi} ({self.prefixe})", log=log)
             if mid and msgs.get(str(cid)) != mid:
                 msgs[str(cid)] = mid
@@ -448,11 +518,52 @@ class Pc2(Pc):
     prefixe = "pc2"
     option = " --pc2"
     cle_msgs = "pc2_msgs"
+    cle_secu = "pc-nico"
+    mesh_nom = "PC-Nico"
     wol_mac = "d8:bb:c1:03:36:c9"
     wol_message = ("⚡ Signal de réveil envoyé à PC2. Il ne peut l'entendre que si la prise réseau **2.5G** de sa "
                    "carte mère est câblée au SODOLA (réveil pas encore testé). Appuie sur 🔄 dans 1 min.")
 
 
+class Secu(commands.Cog):
+    """Wazuh (CT135) + MeshCentral (CT134) via `secu-status` sur l'hyperviseur, toutes les 60 s (Nico 22/12).
+
+    `data` sert aux messages des PC (champ « Sécurité » + ⚠️). Les nouvelles alertes Wazuh
+    (niveau ≥ 10) et les accès MeshCentral sont déposés PAR LE SCRIPT dans `alerte-bot`, donc
+    postés dans #alertes par le cog `alertes_hote` (curseurs côté hôte, aucun ici)."""
+
+    def __init__(self, bot):
+        self.bot = bot
+        self.data = None       # dernier relevé réussi (gardé si l'hyperviseur ne répond plus)
+        self.last_error = None
+
+    async def cog_load(self):
+        if self.bot.cfg.pc_enabled:
+            self.poll.start()
+
+    async def cog_unload(self):
+        self.poll.cancel()
+
+    @tasks.loop(seconds=60)
+    async def poll(self):
+        try:
+            raw = await run_readonly(self.bot.cfg, self.bot.cfg.secu_status_cmd, timeout=90)
+            d = json.loads(raw.strip().splitlines()[-1])
+            if not isinstance(d, dict):
+                raise ValueError("sortie illisible")
+        except Exception as e:  # noqa: BLE001 — le champ affichera l'erreur, la relève reprend au tour suivant
+            if self.last_error is None:
+                log.warning("secu: relevé impossible: %s", e)
+            self.last_error = f"secu-status : {e}"[:200]
+            return
+        self.data, self.last_error = d, None
+
+    @poll.before_loop
+    async def _before(self):
+        await self.bot.wait_until_ready()
+
+
 async def setup(bot):
+    await bot.add_cog(Secu(bot))
     await bot.add_cog(Pc(bot))
     await bot.add_cog(Pc2(bot))
