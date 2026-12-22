@@ -70,7 +70,10 @@ class PcView(GatedView):
         if not wake:
             self.remove_item(self.wake)
             self.remove_item(self.shutdown)
-        else:  # lien (pas d'interaction, donc hors porte) : MeshCentral n'est joignable qu'en LAN/VPN
+        else:
+            if not cog.wol_mac:  # portable : pas de Wake-on-LAN (VPN), mais 🔌 Éteindre garde son sens
+                self.remove_item(self.wake)
+            # lien (pas d'interaction, donc hors porte) : MeshCentral n'est joignable qu'en LAN/VPN
             self.add_item(discord.ui.Button(label="MeshCentral", emoji="🖱️", style=discord.ButtonStyle.link,
                                             url=MESH_URL + "?gotodevicename=" + quote(cog.mesh_nom)))
 
@@ -343,7 +346,7 @@ def alertes_secu(secu, allume):
         out.append(f"Alerte Wazuh de niveau {w['niveau_max']} aujourd'hui : voir #alertes / wazuh.nicov1.fr")
     if m:
         for cle, lib in (("antivirus", "Antivirus"), ("pare_feu", "Pare-feu"), ("maj_auto", "Mises à jour auto")):
-            if m.get(cle) not in (None, "OK"):
+            if m.get(cle) not in (None, "OK", "UNKNOWN"):  # UNKNOWN = Windows n'a pas encore répondu (démarrage)
                 out.append(f"{lib} Windows : {_s(m.get(cle), 20)}")
         if m.get("temps_reel") is False:
             out.append("Protection en temps réel de Defender désactivée")
@@ -458,10 +461,12 @@ class Pc(commands.Cog):
         self.last_error = None
         return res
 
+    salons = ("materiel", "reseau")
+
     def _salons(self):
         prov = getattr(self.bot.get_cog("Provision"), "prov", None) or self.bot.state.get("prov") or {}
         s = prov.get("super") or {}
-        return {"materiel": s.get("materiel"), "reseau": s.get("reseau")}
+        return {q: s.get(q) for q in self.salons}
 
     async def _publish(self, res, stale=None):
         msgs = dict(self.bot.state.get(self.cle_msgs) or {})
@@ -525,6 +530,19 @@ class Pc2(Pc):
                    "carte mère est câblée au SODOLA (réveil pas encore testé). Appuie sur 🔄 dans 1 min.")
 
 
+class Portable(Pc):
+    """Portable Nico_Aliagas par le VPN (10.3.99.5) — Nico 22/12 : « la même chose sauf le wake-on-lan ».
+    #materiel seulement : le volet #reseau (carte X520, port C, ping passerelle VLAN10) n'a pas de sens via le VPN."""
+    titre = "💻 Portable de Nico"
+    prefixe = "portable"
+    option = " --portable"
+    cle_msgs = "portable_msgs"
+    cle_secu = "nico_aliagas"
+    mesh_nom = "Nico_Aliagas"
+    wol_mac = None
+    salons = ("materiel",)
+
+
 class Secu(commands.Cog):
     """Wazuh (CT135) + MeshCentral (CT134) via `secu-status` sur l'hyperviseur, toutes les 60 s (Nico 22/12).
 
@@ -567,3 +585,4 @@ async def setup(bot):
     await bot.add_cog(Secu(bot))
     await bot.add_cog(Pc(bot))
     await bot.add_cog(Pc2(bot))
+    await bot.add_cog(Portable(bot))
