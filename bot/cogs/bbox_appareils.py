@@ -1,4 +1,4 @@
-"""bbox_appareils — signale dans le salon URGENT tout appareil JAMAIS VU sur la Bbox (Nico 19/12/2026).
+"""bbox_appareils — signale dans #alertes tout appareil JAMAIS VU sur la Bbox (Nico 19/12/2026 ; sorti de #urgent le 24/12).
 
 Depuis le 19/12, la maison (192.168.1.x) passe par CT140 (DHCP, passerelle, DNS filtré) mais SANS liste
 blanche MAC (les invités doivent pouvoir se connecter) : ce cog prévient à la première apparition d'une adresse MAC.
@@ -6,13 +6,16 @@ blanche MAC (les invités doivent pouvoir se connecter) : ce cog prévient à la
 CE QUE FAIT CE COG
   - toutes les 2 min, lance `bbox-status` SUR L'HYPERVISEUR (lecture seule, mot de passe Bbox côté hôte) ;
   - premier passage : mémorise toutes les adresses déjà connues de la box, SANS alerter ;
-  - ensuite : une alerte par adresse MAC jamais vue, puis elle est mémorisée.
+  - ensuite : une alerte par adresse MAC jamais vue, puis elle est mémorisée ;
+  - dit CE QUE C'EST (champ « quoi » de bbox-status, Nico 24/12/2026) ; si l'appareil n'est pas encore identifié,
+    l'alerte d'origine est corrigée dès qu'il l'est (le journal DNS a ~10 min de retard), pendant 24 h.
 CE QU'IL NE FAIT PAS
   - il ne bloque rien : la box n'a pas de liste blanche exploitable (les iPhone changent d'adresse) ;
   - une adresse « privée » (iPhone, Android récents) est signalée comme telle : souvent un téléphone déjà connu.
 """
 import json
 import logging
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -20,6 +23,7 @@ from discord.ext import commands, tasks
 from ..core.nodeshell import run_readonly
 
 log = logging.getLogger("discord-bot.bbox_appareils")
+ATTENTE_S = 86400  # au-delà, on ne corrige plus l'alerte
 
 
 # ============================================================ fonctions pures (testées)
@@ -50,10 +54,20 @@ def nouveaux(appareils, connus):
     return out
 
 
+def identifies(appareils, attente, now):
+    """(appareils en attente désormais identifiés, attente restante). `attente` : mac -> {msg, t}."""
+    faits = [a for a in appareils if a["mac"] in attente and a.get("quoi")]
+    macs = {a["mac"] for a in faits}
+    return faits, {m: v for m, v in attente.items() if m not in macs and now - v["t"] < ATTENTE_S}
+
+
 def embed(a):
-    e = discord.Embed(title="📶 Nouvel appareil sur la Bbox", colour=discord.Colour.orange(),
+    quoi = a.get("quoi") or ""
+    e = discord.Embed(title=f"📶 Nouvel appareil : {quoi or 'pas encore identifié'}"[:256], colour=discord.Colour.orange(),
                       description="Un appareil jamais vu s'est connecté à la box (Wi-Fi ou Ethernet). "
                                   "Il passe par CT140 (DNS filtré) mais sans liste blanche MAC : vérifier que c'est bien un appareil connu.")
+    e.add_field(name="C'est quoi ?", inline=False,
+                value=f"**{quoi}**" if quoi else "Pas encore identifié : ce message sera corrigé dès que l'appareil aura contacté un service reconnu.")
     e.add_field(name="Nom", value=a.get("nom") or "(sans nom)")
     e.add_field(name="Connexion", value=a.get("lien") or "?")
     e.add_field(name="IP", value=a.get("ip") or "?")
@@ -77,15 +91,22 @@ class BboxAppareils(commands.Cog):
     async def cog_unload(self):
         self.poll.cancel()
 
-    async def _urgent(self):
-        cid = getattr(self.bot.cfg, "urgent_channel_id", 0)
+    async def _salon(self):
+        cid = getattr(self.bot.cfg, "alert_channel_id", 0)
         if not cid:
             return None
         try:
             return self.bot.get_channel(cid) or await self.bot.fetch_channel(cid)
         except Exception as e:  # noqa: BLE001
-            log.warning("bbox_appareils: salon urgent %s injoignable: %s", cid, e)
+            log.warning("bbox_appareils: salon %s injoignable: %s", cid, e)
             return None
+
+    async def _corriger(self, a, msg_id):
+        ch = await self._salon()
+        try:
+            await ch.get_partial_message(msg_id).edit(embed=embed(a))
+        except (AttributeError, discord.HTTPException) as e:  # salon injoignable ou alerte supprimée
+            log.warning("bbox_appareils: alerte %s non corrigée: %s", msg_id, e)
 
     @tasks.loop(seconds=120)
     async def poll(self):
@@ -101,14 +122,20 @@ class BboxAppareils(commands.Cog):
         st = dict(self.bot.state.get("bbox_appareils") or {})
         connus = list(st.get("connus") or [])
         neufs = nouveaux(app, connus)
+        faits, attente = identifies(app, st.get("attente") or {}, time.time())
+        for a in faits:
+            await self._corriger(a, st["attente"][a["mac"]]["msg"])
         if st.get("init") and neufs:
-            ch = await self._urgent()
+            ch = await self._salon()
             if ch is None:
                 return  # pas de salon : on ne mémorise rien, on réessaie
             for a in neufs:
-                await ch.send(embed=embed(a), allowed_mentions=discord.AllowedMentions.none())
+                m = await ch.send(embed=embed(a), allowed_mentions=discord.AllowedMentions.none())
+                if not a.get("quoi"):
+                    attente[a["mac"]] = {"msg": m.id, "t": time.time()}
         st["connus"] = connus + [a["mac"] for a in neufs]
         st["init"] = True
+        st["attente"] = attente
         self.bot.state.set("bbox_appareils", st)
 
     @poll.before_loop

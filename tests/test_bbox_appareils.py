@@ -30,8 +30,16 @@ class T(unittest.TestCase):
 
     def test_embed(self):
         e = b.embed(APP[1])
-        self.assertIn("adresse privée", e.fields[3].value)
-        self.assertEqual(e.fields[0].value, "(sans nom)")
+        self.assertIn("adresse privée", e.fields[4].value)
+        self.assertEqual(e.fields[1].value, "(sans nom)")
+        self.assertIn("pas encore identifié", e.title)
+        self.assertIn("Caméra ANRAN", b.embed({**APP[1], "quoi": "Caméra ANRAN"}).title)
+
+    def test_identifies(self):
+        att = {APP[0]["mac"]: {"msg": 1, "t": 100}, APP[1]["mac"]: {"msg": 2, "t": 100}}
+        app = [{**APP[0], "quoi": "iPhone"}, {**APP[1], "quoi": ""}]
+        self.assertEqual(b.identifies(app, att, 200), ([app[0]], {APP[1]["mac"]: att[APP[1]["mac"]]}))
+        self.assertEqual(b.identifies([], att, 100 + b.ATTENTE_S), ([], {}))
 
 
 if __name__ == "__main__":
