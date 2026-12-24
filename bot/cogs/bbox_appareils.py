@@ -7,8 +7,8 @@ CE QUE FAIT CE COG
   - toutes les 2 min, lance `bbox-status` SUR L'HYPERVISEUR (lecture seule) ;
   - une alerte par adresse MAC connectée et non autorisée, avec ce qu'est l'appareil (« quoi ») et la commande
     pour l'autoriser ; pas encore identifié : l'alerte est corrigée dès qu'il l'est, pendant 24 h.
-  - bouton « Autoriser » sous l'alerte (propriétaire + 2FA) : `maison-autoriser` sur CT140, effet immédiat ;
-  - /maison pause et /maison reprise (propriétaire + 2FA) : coupe / rétablit tout le Wi-Fi et la télé sauf les
+  - bouton « Autoriser » sous l'alerte (rôle O de R820 + 2FA) : `maison-autoriser` sur CT140, effet immédiat ;
+  - /maison pause et /maison reprise (rôle O de R820 + 2FA) : coupe / rétablit tout le Wi-Fi et la télé sauf les
     essentiels, via `maison-pause` SUR L'HYPERVISEUR, qui rétablit seul à l'heure de fin.
 CE QU'IL NE FAIT PAS
   - il n'autorise jamais de lui-même ;
@@ -25,9 +25,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from ..core.gates import OwnerGatedView
+from ..core.gates import GatedView
 from ..core.nodeshell import run_readonly
-from ..core.permissions import deny_2fa, is_breakglass, log_refusal, session_2fa_ok
+from ..core.permissions import deny_2fa, log_refusal, session_2fa_ok, tier_of
 from ..views.confirm import ConfirmView
 
 log = logging.getLogger("discord-bot.bbox_appareils")
@@ -144,7 +144,7 @@ def embed(a):
 # discord.py 2.7 : Modal n'est plus une View -> pas de GatedView ; porte reposée dans on_submit
 class NomModal(discord.ui.Modal, title="Autoriser cet appareil"):
     gate = None
-    gate_reason = "porte (propriétaire + session 2FA) reposée dans on_submit"
+    gate_reason = "porte (rôle O de R820 + session 2FA) reposée dans on_submit"
 
     nom = discord.ui.TextInput(label="Nom de l'appareil", placeholder="ex : iPhone de Paul", max_length=60)
 
@@ -153,17 +153,21 @@ class NomModal(discord.ui.Modal, title="Autoriser cet appareil"):
         self.cog, self.mac, self.message = cog, mac, message
 
     async def on_submit(self, itx):
-        if await proprietaire_ok(itx):
+        if await acces_ok(itx):
             await itx.response.defer(ephemeral=True, thinking=True)
             await self.cog.autoriser(itx, self.mac, str(self.nom.value), self.message)
 
 
-class AlerteView(OwnerGatedView):
+class AlerteView(GatedView):
     """Bouton persistant ; l'adresse visée vit dans l'embed de l'alerte."""
+    gate = "owner"
 
     def __init__(self, cog):
         super().__init__(timeout=None)
         self.cog = cog
+
+    async def interaction_check(self, itx) -> bool:
+        return await acces_ok(itx)  # rôle O seul : la porte « owner » laisserait aussi passer M
 
     @discord.ui.button(label="Autoriser", emoji="✅", style=discord.ButtonStyle.success, custom_id="bbox:autoriser")
     async def ok(self, itx, _button):
@@ -174,12 +178,12 @@ class AlerteView(OwnerGatedView):
         await itx.response.send_modal(NomModal(self.cog, mac, itx.message))
 
 
-async def proprietaire_ok(itx):
-    """Propriétaire (ou ADMIN_IDS) + session 2FA ; répond elle-même en cas de refus."""
+async def acces_ok(itx):
+    """Rôle O de R820 (ou propriétaire / ADMIN_IDS) + session 2FA ; répond elle-même en cas de refus."""
     cfg = itx.client.cfg
-    if (cfg.guild_id and itx.guild_id != cfg.guild_id) or not is_breakglass(cfg, itx):
-        log_refusal(itx, "role", "réseau maison : propriétaire uniquement")
-        await itx.response.send_message("🔒 Réservé au propriétaire.", ephemeral=True)
+    if (cfg.guild_id and itx.guild_id != cfg.guild_id) or tier_of(cfg, itx, None) != "O":
+        log_refusal(itx, "role", "réseau maison : rôle O R820 requis")
+        await itx.response.send_message("🔒 Réservé au rôle **O** de R820.", ephemeral=True)
         return False
     if not session_2fa_ok(itx):
         await deny_2fa(itx)
@@ -232,7 +236,7 @@ class BboxAppareils(commands.Cog):
     @maison.command(name="pause", description="Coupe le Wi-Fi et la télé, sauf clims, radiateurs, caméras et alarme.")
     @app_commands.describe(fin="Quand rétablir : 18h, demain 18h, 25/12 18:00")
     async def pause(self, itx: discord.Interaction, fin: str):
-        if not await proprietaire_ok(itx):
+        if not await acces_ok(itx):
             return
         try:
             quand = parse_fin(fin, dt.datetime.now())
@@ -249,7 +253,7 @@ class BboxAppareils(commands.Cog):
 
     @maison.command(name="reprise", description="Lève la coupure tout de suite (les appareils inconnus restent bloqués).")
     async def reprise(self, itx: discord.Interaction):
-        if not await proprietaire_ok(itx):
+        if not await acces_ok(itx):
             return
         cv = ConfirmView(itx.user.id)
         await itx.response.send_message("▶️ Rétablir le Wi-Fi et la télé maintenant ? Les appareils non autorisés "

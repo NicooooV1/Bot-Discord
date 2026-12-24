@@ -1,10 +1,12 @@
 """Tests du cog `bbox_appareils` — fonctions pures : lecture de bbox-status, nouveautés, adresses privées."""
+import asyncio
 import json
 import os
 import sys
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -40,6 +42,17 @@ class T(unittest.TestCase):
         self.assertEqual(b.mac_du_message(SimpleNamespace(embeds=[e])), APP[1]["mac"])
         self.assertIsNone(b.mac_du_message(SimpleNamespace(embeds=[])))
         self.assertIn("Caméra ANRAN", b.embed({**APP[1], "quoi": "Caméra ANRAN"}).title)
+
+    def test_acces(self):
+        cfg = SimpleNamespace(guild_id=9, admin_ids=[1], admin_role_ids=[], server_key="R820", twofa_enabled=False,
+                              gestion_servers={"R820": {"view": 10, "mod": 20, "owner": 30}, "AVY": {"view": 11, "mod": 21, "owner": 31}})
+        for uid, role, guild, attendu in ((2, 30, 9, True), (2, 20, 9, False), (2, 10, 9, False), (2, 31, 9, False),
+                                          (2, 30, 8, False), (1, 0, 9, True)):
+            itx = SimpleNamespace(client=SimpleNamespace(cfg=cfg), guild_id=guild, guild=SimpleNamespace(owner_id=5),
+                                  user=SimpleNamespace(id=uid, roles=[SimpleNamespace(id=role)]),
+                                  response=SimpleNamespace(send_message=AsyncMock()))
+            self.assertEqual(asyncio.run(b.acces_ok(itx)), attendu, (uid, role, guild))
+            self.assertEqual(asyncio.run(b.AlerteView.interaction_check(None, itx)), attendu)
 
     def test_parse_fin(self):
         now = datetime(2026, 12, 24, 15, 0, 30)
