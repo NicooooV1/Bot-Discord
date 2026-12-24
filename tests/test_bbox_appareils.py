@@ -3,6 +3,8 @@ import json
 import os
 import sys
 import unittest
+from datetime import datetime
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -35,8 +37,25 @@ class T(unittest.TestCase):
         self.assertIn("adresse privée", e.fields[4].value)
         self.assertEqual(e.fields[1].value, "(sans nom)")
         self.assertIn("pas encore identifié", e.title)
-        self.assertIn(f"maison-autoriser {APP[1]['mac']} ", e.fields[-1].value)
+        self.assertEqual(b.mac_du_message(SimpleNamespace(embeds=[e])), APP[1]["mac"])
+        self.assertIsNone(b.mac_du_message(SimpleNamespace(embeds=[])))
         self.assertIn("Caméra ANRAN", b.embed({**APP[1], "quoi": "Caméra ANRAN"}).title)
+
+    def test_parse_fin(self):
+        now = datetime(2026, 12, 24, 15, 0, 30)
+        for txt, attendu in (("25/12 18:00", (2026, 12, 25, 18, 0)), ("demain 18h", (2026, 12, 25, 18, 0)),
+                             ("18h30", (2026, 12, 24, 18, 30)), ("8h", (2026, 12, 25, 8, 0)),
+                             ("02/01 9h", (2027, 1, 2, 9, 0)), ("25/12/2026 à 18h", (2026, 12, 25, 18, 0))):
+            self.assertEqual(b.parse_fin(txt, now), datetime(*attendu), txt)
+        for txt in ("", "bientôt", "25h", "31/02 18h", "24/12 10h", "24/12/2025 18h", "30/06 18h", "18h; id"):
+            with self.assertRaises(ValueError, msg=txt):
+                b.parse_fin(txt, now)
+
+    def test_parse_pause(self):
+        self.assertEqual(b.parse_pause('bruit\n{"ok": true, "fin": "2026-12-25 18:00", "erreur": ""}\n')["ok"], True)
+        for raw in ("", None, "pas json", "[]", "{}"):
+            self.assertFalse(b.parse_pause(raw)["ok"], raw)
+        self.assertEqual(b.fin_fr("2026-12-25 18:00"), "25/12 à 18:00")
 
     def test_identifies(self):
         att = {APP[0]["mac"]: {"msg": 1, "t": 100}, APP[1]["mac"]: {"msg": 2, "t": 100}}

@@ -39,7 +39,7 @@ CATEGORIES = [
     ("🧲 Seedbox & médias", ["ratio", "setratio", "langues", "film", "serie"]),
     ("🐳 Docker & torrents", ["docker", "torrents"]),
     ("📥 Téléchargements YouTube/Twitch", ["yt", "tw", "musique", "yt-config", "dl"]),
-    ("🔐 Sécurité & accès", ["2fa", "gestion"]),
+    ("🔐 Sécurité & accès", ["2fa", "gestion", "maison"]),
     ("🔧 Actions (admin)", ["ctctl", "backup", "audit"]),
     ("🛡️ Serveur Discord", ["journal-discord", "snapshot", "purge", "lock", "unlock",
                              "slowmode", "note", "faq"]),
@@ -47,8 +47,8 @@ CATEGORIES = [
     ("🪪 Divers", ["whoami", "help"]),
 ]
 # Repli pour les commandes gardées par du code INLINE et non par @admin_check :
-# /gestion vérifie lui-même le tier O dans son corps, il n'a donc aucun check à inspecter.
-ADMIN_CMDS = {"gestion"}
+# /gestion et /maison vérifient eux-mêmes l'accès dans leur corps : aucun check à inspecter.
+ADMIN_CMDS = {"gestion", "maison"}
 
 
 def _is_admin_cmd(cmd):
