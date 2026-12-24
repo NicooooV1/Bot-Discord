@@ -1,17 +1,15 @@
-"""bbox_appareils — signale dans #alertes tout appareil JAMAIS VU sur la Bbox (Nico 19/12/2026 ; sorti de #urgent le 24/12).
+"""bbox_appareils — signale dans #alertes tout appareil NON AUTORISÉ sur le réseau de la Bbox (Nico 24/12/2026).
 
-Depuis le 19/12, la maison (192.168.1.x) passe par CT140 (DHCP, passerelle, DNS filtré) mais SANS liste
-blanche MAC (les invités doivent pouvoir se connecter) : ce cog prévient à la première apparition d'une adresse MAC.
+Le filtrage est fait par CT140 (table nft `maison_filtre`, liste /etc/routeur/maison-macs-ok) : un inconnu garde
+le DHCP et le DNS, ce qui permet de l'identifier, mais n'a ni Internet ni accès au serveur.
 
 CE QUE FAIT CE COG
-  - toutes les 2 min, lance `bbox-status` SUR L'HYPERVISEUR (lecture seule, mot de passe Bbox côté hôte) ;
-  - premier passage : mémorise toutes les adresses déjà connues de la box, SANS alerter ;
-  - ensuite : une alerte par adresse MAC jamais vue, puis elle est mémorisée ;
-  - dit CE QUE C'EST (champ « quoi » de bbox-status, Nico 24/12/2026) ; si l'appareil n'est pas encore identifié,
-    l'alerte d'origine est corrigée dès qu'il l'est (le journal DNS a ~10 min de retard), pendant 24 h.
+  - toutes les 2 min, lance `bbox-status` SUR L'HYPERVISEUR (lecture seule) ;
+  - une alerte par adresse MAC connectée et non autorisée, avec ce qu'est l'appareil (« quoi ») et la commande
+    pour l'autoriser ; pas encore identifié : l'alerte est corrigée dès qu'il l'est, pendant 24 h.
 CE QU'IL NE FAIT PAS
-  - il ne bloque rien : la box n'a pas de liste blanche exploitable (les iPhone changent d'adresse) ;
-  - une adresse « privée » (iPhone, Android récents) est signalée comme telle : souvent un téléphone déjà connu.
+  - il n'autorise rien : l'ajout reste une décision humaine (`maison-autoriser` sur CT140) ;
+  - si la liste de CT140 est illisible (autorise = null), il n'alerte pas.
 """
 import json
 import logging
@@ -44,11 +42,11 @@ def adresse_privee(mac):
         return False
 
 
-def nouveaux(appareils, connus):
-    """Appareils dont la MAC n'est pas dans `connus` (sans doublon)."""
-    vus, out = set(connus), []
+def nouveaux(appareils, signales):
+    """Appareils connectés, non autorisés, pas encore signalés (sans doublon)."""
+    vus, out = set(signales), []
     for a in appareils:
-        if a["mac"] not in vus:
+        if a.get("actif") and a.get("autorise") is False and a["mac"] not in vus:
             vus.add(a["mac"])
             out.append(a)
     return out
@@ -63,9 +61,9 @@ def identifies(appareils, attente, now):
 
 def embed(a):
     quoi = a.get("quoi") or ""
-    e = discord.Embed(title=f"📶 Nouvel appareil : {quoi or 'pas encore identifié'}"[:256], colour=discord.Colour.orange(),
-                      description="Un appareil jamais vu s'est connecté à la box (Wi-Fi ou Ethernet). "
-                                  "Il passe par CT140 (DNS filtré) mais sans liste blanche MAC : vérifier que c'est bien un appareil connu.")
+    e = discord.Embed(title=f"🚫 Appareil bloqué : {quoi or 'pas encore identifié'}"[:256], colour=discord.Colour.orange(),
+                      description="Il n'est pas dans la liste des appareils autorisés à la maison : "
+                                  "pas d'Internet ni d'accès au serveur tant que tu ne l'autorises pas.")
     e.add_field(name="C'est quoi ?", inline=False,
                 value=f"**{quoi}**" if quoi else "Pas encore identifié : ce message sera corrigé dès que l'appareil aura contacté un service reconnu.")
     e.add_field(name="Nom", value=a.get("nom") or "(sans nom)")
@@ -76,7 +74,9 @@ def embed(a):
     fab = " · ".join(x for x in (a.get("fab"), a.get("type")) if x)
     if fab:
         e.add_field(name="Fabricant / type (selon la box)", value=fab, inline=False)
-    e.set_footer(text="Bbox 192.168.1.254 · relevé toutes les 2 min · une seule alerte par appareil")
+    e.add_field(name="Pour l'autoriser (effet immédiat), sur l'hyperviseur :", inline=False,
+                value=f'`pct exec 140 -- /usr/local/sbin/maison-autoriser {a["mac"]} "nom de l\'appareil"`')
+    e.set_footer(text="Filtrage CT140 · relevé toutes les 2 min · une seule alerte par appareil")
     return e
 
 
@@ -120,12 +120,12 @@ class BboxAppareils(commands.Cog):
             log.warning("bbox_appareils: sortie bbox-status illisible")
             return
         st = dict(self.bot.state.get("bbox_appareils") or {})
-        connus = list(st.get("connus") or [])
-        neufs = nouveaux(app, connus)
+        signales = list(st.get("signales") or [])
+        neufs = nouveaux(app, signales)
         faits, attente = identifies(app, st.get("attente") or {}, time.time())
         for a in faits:
             await self._corriger(a, st["attente"][a["mac"]]["msg"])
-        if st.get("init") and neufs:
+        if neufs:
             ch = await self._salon()
             if ch is None:
                 return  # pas de salon : on ne mémorise rien, on réessaie
@@ -133,10 +133,9 @@ class BboxAppareils(commands.Cog):
                 m = await ch.send(embed=embed(a), allowed_mentions=discord.AllowedMentions.none())
                 if not a.get("quoi"):
                     attente[a["mac"]] = {"msg": m.id, "t": time.time()}
-        st["connus"] = connus + [a["mac"] for a in neufs]
-        st["init"] = True
+        st["signales"] = signales + [a["mac"] for a in neufs]
         st["attente"] = attente
-        self.bot.state.set("bbox_appareils", st)
+        self.bot.state.set("bbox_appareils", {k: st[k] for k in ("signales", "attente")})
 
     @poll.before_loop
     async def _before(self):

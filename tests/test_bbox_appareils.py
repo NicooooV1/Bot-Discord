@@ -19,9 +19,11 @@ class T(unittest.TestCase):
             self.assertIsNone(b.parse(raw), raw)
 
     def test_nouveaux(self):
-        self.assertEqual(b.nouveaux(APP, ["dc:9e:8f:15:3c:ec"]), [APP[1]])
-        self.assertEqual(b.nouveaux(APP, [a["mac"] for a in APP]), [])
-        self.assertEqual(len(b.nouveaux(APP + APP, [])), 2)
+        bloque = {**APP[1], "actif": 1, "autorise": False}
+        app = [{**APP[0], "autorise": True}, bloque, bloque]
+        self.assertEqual(b.nouveaux(app, []), [bloque])
+        self.assertEqual(b.nouveaux(app, [bloque["mac"]]), [])
+        self.assertEqual(b.nouveaux([{**bloque, "actif": 0}, {**bloque, "autorise": None}], []), [])
 
     def test_adresse_privee(self):
         self.assertFalse(b.adresse_privee("dc:9e:8f:15:3c:ec"))
@@ -33,6 +35,7 @@ class T(unittest.TestCase):
         self.assertIn("adresse privée", e.fields[4].value)
         self.assertEqual(e.fields[1].value, "(sans nom)")
         self.assertIn("pas encore identifié", e.title)
+        self.assertIn(f"maison-autoriser {APP[1]['mac']} ", e.fields[-1].value)
         self.assertIn("Caméra ANRAN", b.embed({**APP[1], "quoi": "Caméra ANRAN"}).title)
 
     def test_identifies(self):
