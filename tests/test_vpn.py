@@ -170,6 +170,41 @@ class TestEvenements(unittest.TestCase):
         self.assertTrue(any("Nouveau pair" in e and "invite" in e for e in ev))
 
 
+class TestParents(unittest.TestCase):
+    """Tunnel CT140 → Freebox des parents (26/12/2026)."""
+
+    def _d(self, connected=True, tele=None, **sec):
+        d = copy.deepcopy(SAMPLE)
+        d["wg-parents"] = {"present": True, "label": "Tunnel vers les parents (CT140)", "listen_port": 46997, "tele": tele,
+                           "peers": [{"name": "Freebox des parents", "endpoint": "192.0.2.1:49534", "tunnel_ip": "10.3.88.254",
+                                      "handshake_age_s": 54 if connected else 900, "connected": connected,
+                                      "rx_bytes": 1, "tx_bytes": 2}], **sec}
+        return d
+
+    def test_alerte_si_coupe_ou_interface_absente(self):
+        self.assertIsNone(v.alerts_from(self._d())["vpn_parents"])
+        self.assertEqual(v.alerts_from(self._d(False))["vpn_parents"], "warn")
+        self.assertEqual(v.alerts_from({**SAMPLE, "wg-parents": {"present": False}})["vpn_parents"], "warn")
+
+    def test_ct140_illisible_ni_alerte_ni_resolu_ni_nouveau_pair(self):
+        ko = {**SAMPLE, "wg-parents": None}
+        self.assertNotIn("vpn_parents", v.alerts_from(ko))
+        s1 = v.snapshot(self._d(tele="parents"))
+        s2 = v.snapshot(ko, s1)
+        self.assertEqual(v.events(s1, s2), [])
+        self.assertEqual(v.events(s2, v.snapshot(self._d(tele="parents"), s2)), [])
+        self.assertIn("lecture de CT140 impossible", v.build_embed(ko, {}, poll_s=60).fields[1].value)
+
+    def test_tele_affichee_et_bascule_signalee(self):
+        self.assertNotIn("📺", v.build_embed(self._d(), {}, poll_s=60).fields[1].value)
+        self.assertIn("Freebox des parents", v.build_embed(self._d(tele="parents"), {}, poll_s=60).fields[1].value)
+        ev = v.events(v.snapshot(self._d(tele="parents")), v.snapshot(self._d(tele="bbox")))
+        self.assertEqual(ev, ["📺 Télé : Internet par la Bbox (repli)."])
+
+    def test_chaque_alerte_a_son_texte(self):
+        self.assertLessEqual(set(v.alerts_from(self._d())), set(v.Vpn.ALERT_TEXT))
+
+
 class TestEmbed(unittest.TestCase):
     def test_primaire(self):
         emb = v.build_embed(SAMPLE, {}, poll_s=60)

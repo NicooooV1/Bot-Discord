@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Etat des VPN WireGuard (R820 wg-vpn + wg-avy, MikroTik wg0/netwatch/dst-nat) en JSON.
+"""Etat du VPN WireGuard du R820 (wg-vpn), du tunnel CT140 -> Freebox des parents (wg-parents) + IP WAN MikroTik, en JSON.
 Consomme par le bot Edmine (cog vpn) via SSH. Aucun secret dans la sortie."""
 import json, os, re, subprocess, time, concurrent.futures as cf
 
 MT_HOST = "10.3.0.1"
-IFACES = {"wg-vpn": "VPN nomade (Pierre + PC Nico)", "wg-avy": "Site-à-site Aveyron"}
+IFACES = {"wg-vpn": "VPN nomade (PC de Nico)", "wg-parents": "Tunnel vers les parents (CT140)"}
 
 def run(cmd, timeout=8, env=None, inp=None):
     try:
@@ -36,8 +36,23 @@ def ping(ip, count=3, timeout=1):
             "avg_ms": float(m.group(2)) if m else None, "max_ms": float(m.group(3)) if m else None}
 
 def wg_iface(iface):
-    names = peer_names(iface)
-    out = run(["wg", "show", iface, "dump"])
+    return wg_parse(iface, run(["wg", "show", iface, "dump"]), peer_names(iface))
+
+def wg_parents():
+    """Tunnel vers les parents, porté par CT140. None = CT140 illisible (≠ tunnel coupé)."""
+    out = run(["pct", "exec", "140", "--", "sh", "-c",
+               "/usr/local/bin/wg show wg-parents dump 2>/dev/null; echo '##'; "
+               "systemctl is-active tele-parents; ip rule show pref 90"], timeout=15)
+    if "##" not in out:
+        return None
+    dump, suite = out.split("##", 1)
+    sec = wg_parse("wg-parents", dump, {}, name="Freebox des parents", ip="10.3.88.254")
+    # chemin Internet de la télé : None tant que le repli (tele-parents) n'est pas installé/actif
+    etat = suite.strip().splitlines()
+    sec["tele"] = ("parents" if len(etat) > 1 else "bbox") if etat and etat[0] == "active" else None
+    return sec
+
+def wg_parse(iface, out, names, name=None, ip=None):
     lines = [l.split("\t") for l in out.strip().splitlines()]
     if not lines:
         return {"present": False, "label": IFACES.get(iface, iface)}
@@ -45,10 +60,8 @@ def wg_iface(iface):
     for p in lines[1:]:
         pub, _psk, endpoint, allowed, hs, rx, tx, ka = p[:8]
         hs = int(hs); age = now - hs if hs else None
-        tunnel_ip = allowed.split(",")[0].split("/")[0] if allowed != "(none)" else None
-        if iface == "wg-avy":
-            tunnel_ip = "10.99.0.1"
-        peers.append({"name": names.get(pub, pub[:8] + "…"), "pubkey_short": pub[:8] + "…",
+        tunnel_ip = ip or (allowed.split(",")[0].split("/")[0] if allowed != "(none)" else None)
+        peers.append({"name": name or names.get(pub, pub[:8] + "…"), "pubkey_short": pub[:8] + "…",
                       "endpoint": None if endpoint == "(none)" else endpoint,
                       "allowed_ips": allowed, "tunnel_ip": tunnel_ip,
                       "handshake_age_s": age, "connected": age is not None and age < 180,
@@ -141,16 +154,12 @@ def mikrotik():
 def main():
     t0 = time.time()
     with cf.ThreadPoolExecutor(4) as ex:
-        f_vpn, f_avy, f_mt = ex.submit(wg_iface, "wg-vpn"), ex.submit(wg_iface, "wg-avy"), ex.submit(mikrotik)
-        f_av = ex.submit(lambda: {"hub_10.99.0.1": ping("10.99.0.1"), "pve_10.0.10.10": ping("10.0.10.10")})
-        data = {"ts": int(t0), "host": "R820", "wg-vpn": f_vpn.result(), "wg-avy": f_avy.result(),
-                "mikrotik": f_mt.result(), "aveyron": f_av.result()}
+        f_vpn, f_par, f_mt = ex.submit(wg_iface, "wg-vpn"), ex.submit(wg_parents), ex.submit(mikrotik)
+        data = {"ts": int(t0), "host": "R820", "wg-vpn": f_vpn.result(), "wg-parents": f_par.result(), "mikrotik": f_mt.result()}
     mt = data["mikrotik"]
-    if mt.get("reachable"):
-        primary = mt.get("dstnat_enabled") and mt.get("route_vpn_via") == "R820"
-        data["mode"] = "primaire" if primary else "secours"
-    else:
-        data["mode"] = "inconnu"
+    # 11/12 : le MikroTik n'est plus qu'un switch (plus de wg0 ni de bascule) : le VPN vit sur le
+    # R820 seul, donc « primaire » si wg-vpn existe, sinon « inconnu » (plus jamais « secours »).
+    data["mode"] = "primaire" if data["wg-vpn"].get("present") else "inconnu"
     # dig +short écrit « ;; connection timed out » sur stdout en cas d'échec : ne garder qu'une IPv4,
     # sinon « inconnu » (None) — sinon un simple timeout DNS levait l'alerte « nicov1.fr ≠ IP WAN ».
     m = re.search(r"^\d+\.\d+\.\d+\.\d+$", run(["dig", "+short", "+time=2", "@8.8.8.8", "nicov1.fr", "A"]), re.M)

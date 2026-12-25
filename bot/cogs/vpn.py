@@ -1,4 +1,5 @@
-"""#vpn — état du VPN WireGuard du R820 (wg-vpn, pairs nomades).
+"""#vpn — état du VPN WireGuard du R820 (wg-vpn, pairs nomades) et du tunnel CT140 → Freebox
+des parents (wg-parents, demande Nico 26/12/2026).
 
 Demande Nico 2026-08-30 : « obtenir les informations VPN sur le bot Discord, un salon dédié :
 état de chaque connexion, ping, latence et utilisation, un maximum d'information ».
@@ -58,7 +59,9 @@ log = logging.getLogger("discord-bot.vpn")
 # trafic passe (REKEY_AFTER_TIME 120 s) ; 3 min sans handshake = plus de trafic (observé,
 # c'est aussi le seuil que `vpn-status` applique à `connected`).
 CONNECTED_S = 180
-IFACES = ("wg-vpn",)  # wg-avy (Aveyron) coupé le 20/12/2026
+IFACES = ("wg-vpn", "wg-parents")  # wg-avy (Aveyron) coupé le 20/12/2026
+TELE = {"parents": "📺 Télé : Internet par la Freebox des parents",
+        "bbox": "📺 Télé : Internet par la Bbox (repli)"}
 
 
 # ============================================================ fonctions pures (testées)
@@ -156,18 +159,24 @@ def alerts_from(data):
     """Niveaux d'alerte (#alertes) déduits d'un relevé : clé -> 'warn' | 'crit' | None."""
     if not data:
         return {}
-    return {
-        "vpn_dns_wan": "warn" if data.get("dns_matches_wan") is False else None,
-    }
+    out = {"vpn_dns_wan": "warn" if data.get("dns_matches_wan") is False else None}
+    if data.get("wg-parents"):  # absent = CT140 illisible : ni alerte, ni faux « résolu »
+        out["vpn_parents"] = None if any(p.get("connected") for p in peers(data, "wg-parents")) else "warn"
+    return out
 
 
-def snapshot(data):
+def snapshot(data, prev=None):
     """Résumé persistable servant à détecter les transitions (événements #vpn)."""
     snap = {"mode": mode_of(data), "dns_ok": data.get("dns_matches_wan"), "peers": {}}
     for i in IFACES:
         for p in peers(data, i):
             snap["peers"][peer_key(i, p)] = {"on": bool(p.get("connected")), "endpoint": p.get("endpoint"),
                                              "name": p.get("name")}
+    # Tunnel des parents illisible ou absent : garder l'ancien état, sinon « nouveau pair » à son retour.
+    for k, p in ((prev or {}).get("peers") or {}).items():
+        if k.startswith("wg-parents/"):
+            snap["peers"].setdefault(k, p)
+    snap["tele"] = (data.get("wg-parents") or {}).get("tele") or (prev or {}).get("tele")
     return snap
 
 
@@ -185,6 +194,8 @@ def events(prev, cur):
         out.append("⚠️ `nicov1.fr` (DNS public) ≠ IP WAN de la Bbox : les clients nomades ne trouveront plus le serveur.")
     elif prev.get("dns_ok") is False and cur.get("dns_ok"):
         out.append("✅ `nicov1.fr` pointe à nouveau sur l'IP WAN.")
+    if cur.get("tele") in TELE and prev.get("tele") != cur["tele"]:
+        out.append(TELE[cur["tele"]] + ".")
     for k, c in cur.get("peers", {}).items():
         p = prev.get("peers", {}).get(k)
         name, iface = c.get("name") or k, k.split("/")[0]
@@ -218,12 +229,19 @@ def build_embed(data, rate_map, *, poll_s, stale=None):
         lines.append(f"⚠️ **Lecture impossible** depuis {fmt.humanize_duration(stale[0])} ({_safe(stale[1], 60)}) — état ci-dessous = dernier relevé réussi.")
     emb.description = "\n".join(lines)
 
-    for iface, port_lbl in (("wg-vpn", "🧭"),):
+    for iface, port_lbl in (("wg-vpn", "🧭"), ("wg-parents", "🏡")):
+        if iface == "wg-parents" and not data.get(iface):
+            if iface in data:
+                emb.add_field(name=f"{port_lbl} {iface}", value="⚠️ lecture de CT140 impossible", inline=False)
+            continue
         sec = data.get(iface) or {}
         if not sec.get("present"):
-            emb.add_field(name=f"{port_lbl} {iface}", value="interface absente sur le R820", inline=False)
+            where = "CT140" if iface == "wg-parents" else "le R820"
+            emb.add_field(name=f"{port_lbl} {iface}", value=f"interface absente sur {where}", inline=False)
             continue
         rows = [peer_line(iface, p, rate_map.get(peer_key(iface, p))) for p in sec.get("peers") or []]
+        if sec.get("tele") in TELE:
+            rows.append(TELE[sec["tele"]])
         n_on = sum(1 for p in sec.get("peers") or [] if p.get("connected"))
         emb.add_field(name=f"{port_lbl} {sec.get('label', iface)} — `{iface}` udp/{sec.get('listen_port')} · {n_on}/{len(sec.get('peers') or [])} connecté(s)",
                       value=("\n".join(rows) or "aucun pair")[:1024], inline=False)
@@ -401,6 +419,9 @@ class Vpn(commands.Cog):
         "vpn_dns_wan": ("⚠️ nicov1.fr ≠ IP WAN",
                         "Le DNS public ne pointe plus sur l'IP WAN de la Bbox : les clients nomades "
                         "(endpoint `nicov1.fr:39671`) ne trouveront plus le serveur. DynHost / IP Bbox à vérifier."),
+        "vpn_parents": ("⚠️ Tunnel vers les parents coupé",
+                        "Plus de handshake récent avec la Freebox des parents (`wg-parents`, CT140) : leur réseau "
+                        "(10.3.88.x) est injoignable. Box, Internet ou serveur VPN de la Freebox à vérifier."),
     }
 
     # ------------------------------------------------------------ boucle
@@ -414,7 +435,7 @@ class Vpn(commands.Cog):
             return
         rate_map = rates(self._prev_for_rate, data)
         prev_snap = self.bot.state.get("vpn_snap")
-        snap = snapshot(data)
+        snap = snapshot(data, prev_snap)
         await self._publish(data, rate_map)
         if self.bot.cfg.vpn_events:
             await self._logs_channel()  # le salon existe même sans événement (Nico veut le voir)
