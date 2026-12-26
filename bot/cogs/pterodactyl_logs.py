@@ -24,7 +24,8 @@ CE QUI EST PUBLIÉ
   • wings : WARN/ERROR/FATAL toujours ; INFO seulement les événements qui comptent
     (action power start/stop/restart/kill, installation, sauvegarde, transfert, SFTP,
     démarrage de Wings) — le reste (locks, polling, sync) est du bruit mécanique ;
-  • apache-error : tout ; apache-access : seulement ≥ 400.
+  • apache-error : tout ; apache-access : seulement ≥ 400 ;
+  • jamais les robots d'Internet (`is_scan`) : ni salon, ni #alertes — ils restent dans Loki.
 GARDE-FOUS : identiques à dolibarr_logs (MAX_PER_CYCLE, bilan d'afflux, curseur avancé
 après envoi réussi, texte de journal neutralisé, mentions désactivées).
 #alertes (edge-trigger, espace « pterodactyl ») : Laravel ≥ err, Wings ERROR/FATAL,
@@ -69,6 +70,11 @@ WINGS_KEEP_INFO = ("processing event... action=", "completed server preflight",
 _WINGS = re.compile(r"^\s*(?P<lvl>DEBUG|INFO|WARN|ERROR|FATAL):\s*\[[^\]]*\]\s*(?P<msg>.*)$")
 _LARAVEL = re.compile(r"^\[[^\]]+\] (?P<env>\w+)\.(?P<lvl>[A-Z]+): (?P<msg>.*)$")
 _EXC = re.compile(r'\{"exception":"\[object\] \(([^(]+)\(code: \d+\): ([^"]{0,160})')
+# Robots d'Internet. Motifs SFTP listés un par un : un échec d'un autre type doit rester visible.
+_SCAN_SFTP = re.compile(r"sftp: failed to accept inbound connection error=(EOF|read tcp|write tcp|"
+                        r"ssh: no common algorithm|ssh: overflow reading version string)")
+# /api/application = la boutique : un 401/404 y est une vraie erreur.
+_SCAN_HTTP = re.compile(r'"[A-Z]+ (?!/api/application)\S+ HTTP/[\d.]+" (401|404|405) ')
 _TOKENS = re.compile(r"(token|password|secret|key)=\S+", re.I)
 
 
@@ -139,6 +145,12 @@ def effective_level(unit, label_level, line):
     if unit == "wings.service":
         return parse_wings(line.split("\n", 1)[0])[0]
     return label_level
+
+
+def is_scan(unit, line):
+    """Sonde d'un robot (SFTP public, chemins inexistants du panel) : ni publiée ni alertée."""
+    rx = {"wings.service": _SCAN_SFTP, "apache-access": _SCAN_HTTP}.get(unit)
+    return bool(rx and rx.search(line))
 
 
 def wanted(unit, level, line):
@@ -292,6 +304,8 @@ class PterodactylLogs(commands.Cog):
         entries = []
         for ts, lab, line in rows:
             unit = lab.get("unit", "?")
+            if is_scan(unit, line):
+                continue
             entries.append((ts, unit, effective_level(unit, lab.get("level", "info"), line), line))
         last_ns = int(rows[-1][0] * 1e9)
         flood = len(rows) >= FETCH_LIMIT

@@ -92,6 +92,24 @@ class TestApache(unittest.TestCase):
         self.assertTrue(pl.wanted("apache-error", "info", "x"))
 
 
+class TestRobots(unittest.TestCase):
+    SFTP = "ERROR: [Dec 25 10:51:24.758] sftp: failed to accept inbound connection error=%s ip=203.0.113.9:21766"
+
+    def test_sondes_ecartees(self):
+        for err in ("EOF", "read tcp 10.3.20.100:4099->203.0.113.9:1: read: connection reset by peer",
+                    'ssh: no common algorithm for host key; we offered: ["ssh-ed25519"]',
+                    "ssh: overflow reading version string"):
+            self.assertTrue(pl.is_scan("wings.service", self.SFTP % err), err)
+        self.assertTrue(pl.is_scan("apache-access", ACCESS_404))
+
+    def test_vraies_erreurs_gardees(self):
+        self.assertFalse(pl.is_scan("wings.service", W_ERROR))
+        self.assertFalse(pl.is_scan("wings.service", self.SFTP % "[ssh: no auth passed yet]"))
+        self.assertFalse(pl.is_scan("apache-access", ACCESS_500))
+        self.assertFalse(pl.is_scan("apache-access", ACCESS_404.replace("/nope", "/api/application/servers/9")))
+        self.assertFalse(pl.is_scan("laravel", LARAVEL_ERR))
+
+
 class TestRenduEtDecoupage(unittest.TestCase):
     def test_backticks_et_longueur(self):
         s = pl._safe("a`b" * 300)
