@@ -8,6 +8,7 @@ neutralisés), le découpage ≤ 2000 et la détection d'incident.
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -108,6 +109,17 @@ class TestRobots(unittest.TestCase):
         self.assertFalse(pl.is_scan("apache-access", ACCESS_500))
         self.assertFalse(pl.is_scan("apache-access", ACCESS_404.replace("/nope", "/api/application/servers/9")))
         self.assertFalse(pl.is_scan("laravel", LARAVEL_ERR))
+
+
+class TestResolution(unittest.IsolatedAsyncioTestCase):
+    async def test_resolution_meme_sans_cycle_vide(self):
+        cog = pl.PterodactylLogs.__new__(pl.PterodactylLogs)
+        cog._cursor_ns, cog.channel_id, cog._warned_no_channel, cog.bot = 1, 1, False, mock.MagicMock()
+        cog.bot.loki.query_since = mock.AsyncMock(
+            return_value=[(1.0, {"unit": "apache-access"}, ACCESS_404.replace(" 404 ", " 200 "))])
+        cog._channel, cog._maybe_resolve = mock.AsyncMock(), mock.AsyncMock()
+        await pl.PterodactylLogs.poll.coro(cog)
+        cog._maybe_resolve.assert_awaited_once()
 
 
 class TestRenduEtDecoupage(unittest.TestCase):

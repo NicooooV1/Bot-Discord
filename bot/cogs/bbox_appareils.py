@@ -1,4 +1,4 @@
-"""bbox_appareils — signale dans #alertes tout appareil NON AUTORISÉ sur le réseau de la Bbox (Nico 24/12/2026).
+"""bbox_appareils — signale dans #wifi tout appareil NON AUTORISÉ sur le réseau de la Bbox (Nico 24/12/2026).
 
 Le filtrage est fait par CT140 (table nft `maison_filtre`, liste /etc/routeur/maison-macs-ok) : un inconnu garde
 le DHCP et le DNS, ce qui permet de l'identifier, mais n'a ni Internet ni accès au serveur.
@@ -272,7 +272,8 @@ class BboxAppareils(commands.Cog):
         await itx.followup.send(succes if r["ok"] else f"⚠️ Problème : {r['erreur']}."[:1900], ephemeral=True)
 
     async def _salon(self):
-        cid = getattr(self.bot.cfg, "alert_channel_id", 0)
+        prov = self.bot.state.get("prov") or {}
+        cid = (prov.get("super") or {}).get("wifi") or getattr(self.bot.cfg, "alert_channel_id", 0)
         if not cid:
             return None
         try:

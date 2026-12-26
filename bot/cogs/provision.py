@@ -59,6 +59,7 @@ SUPER_CHANNELS = [
     ("seedbox",       "seedbox",       "Seedbox : ratio, upload, top torrents, VPN, port-forwarding."),
     ("reseau",        "reseau",        "Réseau : routeur CT140 (sans secours), WAN Bbox (latence/débit max), services publics."),
     ("services",      "services",      "Santé des services (Postgres/Vaultwarden/mail/*arr…)."),
+    ("wifi",          "wifi",          "Wi-Fi maison : appareils bloqués, à autoriser d'un clic."),
     ("dns",           "dns",           "DNS maison (AdGuard Home CT125) : requêtes bloquées, bilan horaire."),
 ]
 

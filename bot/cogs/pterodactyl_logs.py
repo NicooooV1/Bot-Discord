@@ -313,6 +313,8 @@ class PterodactylLogs(commands.Cog):
         inc = incidents(entries)
         if inc is not None:
             await self._fire(*inc)
+        else:                      # la sonde Telegraf remplit presque chaque cycle : ne pas attendre un cycle vide
+            await self._maybe_resolve()
 
         ch = await self._channel(self.channel_id, "#ptero-logs")
         if ch is None:

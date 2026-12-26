@@ -6,8 +6,9 @@ Sources (Loki, lecture seule) :
   • {host="reverseproxy", unit="redir-sync.service"} : ajouts / retraits / refus de redirections et
     « boutique injoignable » (script /usr/local/sbin/redir-sync.py de CT116) -> TOUT est publié ;
   • {job="caddy"} | json | redirection="vps" : requêtes servies par ces redirections (champ posé par
-    `log_append redirection vps` dans les blocs générés) -> réponses ≥ 400 publiées une par une
-    (plafond par cycle), et un bilan horaire du trafic par site.
+    `log_append redirection vps` dans les blocs générés) -> réponses ≥ 500 publiées une par une
+    (plafond par cycle), et un bilan horaire du trafic par site. Les 4xx (robots qui cherchent /.env, wp-login…)
+    ne sont que comptées dans le bilan (Nico 26/12).
 Erreurs des VPS clients (07/12, demande Nico « ses erreurs doivent être enregistrées sur Discord ») : chaque
 VPS (VMID 4000-4999, pool vps) écrit toutes les 10 min ses NOUVELLES erreurs système dans
 /var/log/nicov1-erreurs.log (timer nicov1-erreurs posé par le vendor-data cloud-init) ; le bot lit CE fichier
@@ -58,7 +59,7 @@ def parse_http(line):
 
 def render_http(h):
     host, status, method, uri, ip = h
-    return f"{'🔴' if status >= 500 else '🟠'} `{_safe(host, 60)}` {status} {_safe(method, 8)} {_safe(uri, 160)} · {_safe(ip, 45)}"
+    return f"🔴 `{_safe(host, 60)}` {status} {_safe(method, 8)} {_safe(uri, 160)} · {_safe(ip, 45)}"
 
 
 def digest(counts):
@@ -134,11 +135,11 @@ class HebergementLogs(commands.Cog):
             if h is None:
                 continue
             self._counts.setdefault(h[0], Counter())[f"{h[1] // 100}xx"] += 1
-            if h[1] >= 400:
+            if h[1] >= 500:
                 errors.append(h)
         blocks += [render_http(h) for h in errors[:MAX_ERRORS_PER_CYCLE]]
         if len(errors) > MAX_ERRORS_PER_CYCLE:
-            blocks.append(f"⤷ +{len(errors) - MAX_ERRORS_PER_CYCLE} autres réponses ≥ 400 ce cycle (détail dans Grafana/Loki)")
+            blocks.append(f"⤷ +{len(errors) - MAX_ERRORS_PER_CYCLE} autres réponses ≥ 500 ce cycle (détail dans Grafana/Loki)")
         if time.time() >= self._digest_at:
             d = digest(self._counts)
             if d:

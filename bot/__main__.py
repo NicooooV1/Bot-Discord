@@ -40,7 +40,7 @@ COGS = ["status", "graphs", "hardware", "storage", "backups", "sysinfo",
         "pc",
         # 2026-12-19 : appareils hors liste blanche MAC (CT140) → salon urgent
         "dhcp_inconnus",
-        # 2026-12-19 : nouvel appareil sur la Bbox (Wi-Fi non filtré par CT140) → salon urgent
+        # 2026-12-19 : nouvel appareil sur la Bbox → salon #wifi
         "bbox_appareils",
         # 2026-12-20 : santé du réseau maison (CT140, DNS + secours, réglages box) → salon urgent
         "maison_sante"]
