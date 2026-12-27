@@ -9,6 +9,7 @@ que le salon existe, puis devient un no-op (elle NE s'arrête PAS : une boucle a
 comptée « en échec » par bg.REGISTRY, cf. le docstring de `catchup`)."""
 import asyncio
 import datetime as dt
+import json
 import logging
 
 import discord
@@ -16,6 +17,7 @@ from discord.ext import commands, tasks
 
 from ..core import format as fmt
 from ..core import render
+from ..core.nodeshell import run_readonly
 from .graphs import hw_series, to_local
 
 log = logging.getLogger("discord-bot.reports")
@@ -39,6 +41,21 @@ def _flood_lines(rows):
         return "✅ aucune coupure"
     return "\n".join(coupures[-5:] + [v for k, v in sorted(encore.items())
                                         if not any(k in c for c in coupures)])
+
+
+def _seo_lines(raw, today):
+    """État écrit chaque matin à 7 h 10 par l'hôte (gsc-lire.py --suivi) -> clics Google."""
+    try:
+        d = json.loads(raw)
+        n = lambda v: f"**{v[0]}** clic{'s' if v[0] > 1 else ''} / {v[1]} affichage{'s' if v[1] > 1 else ''}"
+        out = [f"Hier (provisoire) : {n(d['hier'])}", f"7 jours : {n(d['j7'])}", f"28 jours : {n(d['j28'])}"]
+        out += [f"· {s['nom']} (28 j) : {n(s['j28'])} · {s['indexees']}/{s['pages']} pages dans Google"
+                for s in d["sites"].values()]
+        if d["jour"] != today:
+            out.append(f"⚠️ dernière lecture réussie : {d['jour']}")
+        return "\n".join(out)
+    except (ValueError, KeyError, TypeError, IndexError):
+        return "➖ indisponible (Search Console pas lue)"
 
 
 class Reports(commands.Cog):
@@ -180,6 +197,14 @@ class Reports(commands.Cog):
                 '|~ "COUPURE|TOUJOURS COUPÉ"', 1440, limit=200)
             emb.add_field(name="🛡️ Anti-flood (24h)",
                           value=_flood_lines(rows)[:1024], inline=False)
+
+        try:
+            seo = await run_readonly(bot.cfg, "cat /var/lib/seo-status.json")
+        except Exception:  # noqa: BLE001 — l'hôte injoignable ne doit pas priver du rapport
+            log.exception("rapport: clics Google illisibles")
+            seo = ""
+        emb.add_field(name="🔎 Clics depuis Google", inline=False,
+                      value=_seo_lines(seo, dt.datetime.now(self.tz).date().isoformat())[:1024])
 
         series = {"Utilisation CPU": cpu, "RAM": mem, **await hw_series(bot, "24h")}
         file = await asyncio.to_thread(render.timeseries, "Hôte CPU, RAM & matériel (24h)", "%",
