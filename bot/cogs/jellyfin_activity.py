@@ -10,13 +10,16 @@ se cale sur l'entrée la plus récente sans spammer tout l'historique.
 
 Salon provisionné par provision.py (_provision_jellyfin_log_channel) ; channel_id
 recâblé en direct après provisioning, comme NodeChannel."""
+import asyncio
+import json
 import logging
 import re
+import uuid
 from datetime import datetime, timezone
 
 import discord
 
-from ..core.format import heure_locale
+from ..core.format import heure_locale, humanize_bytes
 from discord.ext import commands, tasks
 
 from ..core.http import ApiClient
@@ -33,6 +36,7 @@ _TYPE_EMOJI = {
     "videoplaybackstopped": "⏹️",
     "audioplayback": "🎵",
     "audioplaybackstopped": "⏹️",
+    "userdownloadingcontent": "⬇️",
     "authenticationsucceeded": "🔓",
     "authenticationfailed": "🚫",
     "authenticationfailure": "🚫",
@@ -59,7 +63,56 @@ _SEV_EMOJI = {"error": "❌", "critical": "❌", "warn": "⚠️", "warning": "�
 FLAP_WINDOW_S = 300
 _RX_DEPUIS = re.compile(r" depuis (.+)$")
 _RX_IP = re.compile(r"Adresse IP\s*:\s*([0-9a-fA-F.:]+)")
-_RX_SUR = re.compile(r" sur (.+)$")
+_RX_SUR = re.compile(r".* sur (.+)$")    # le DERNIER « sur » : un titre peut en contenir
+_RX_TELECHARGE = re.compile(r"^(.+?) est en train de télécharger (.+)$")
+_RX_APPLI = re.compile(r"Application\s*:\s*(.+?), Appareil\s*:\s*(.+)$")
+
+
+def _ligne_telechargement(entry, item, tz):
+    """« ⬇️ **TÉLÉCHARGEMENT** `date` **Nico** — **Série — S2E1 — Titre** — 890 Mio — … ».
+
+    Jellyfin ne donne que « Nico est en train de télécharger Chapitre 1 » : la série,
+    le numéro et la taille viennent de l'item (None = ligne sans ces détails).
+    Rend None si le libellé n'est pas reconnu (la ligne générique prend le relais)."""
+    m = _RX_TELECHARGE.search(entry.get("Name") or "")
+    if not m:
+        return None
+    item = item if isinstance(item, dict) else {}
+    titre = [item.get("SeriesName")]
+    if item.get("ParentIndexNumber") is not None and item.get("IndexNumber") is not None:
+        titre.append(f"S{item['ParentIndexNumber']}E{item['IndexNumber']}")
+    titre.append(m.group(2))
+    parts = [f"⬇️ **TÉLÉCHARGEMENT** `{heure_locale(entry.get('Date'), tz)}` **{m.group(1)}**",
+             "**" + " — ".join(t for t in titre if t) + "**"]
+    taille = ((item.get("MediaSources") or [{}])[0] or {}).get("Size")
+    if taille:
+        parts.append(humanize_bytes(taille))
+    a = _RX_APPLI.search(entry.get("ShortOverview") or "")
+    if a:
+        parts.append(f"**{a.group(1)}** ({a.group(2)})")
+    return " — ".join(parts)[:500]
+
+
+def _lecture_locale(lignes, item_id, debut):
+    """Vrai si la lecture démarrée à `debut` (epoch) joue un fichier déjà téléchargé.
+
+    Avant un flux, tout client demande /Items/<id>/PlaybackInfo ; un fichier local s'en
+    passe (vérifié sur 14 j : 64 flux avec, 21 lectures locales sans). `lignes` = accès
+    Caddy. Sans le POST /Sessions/Playing, le client ne passe pas par Caddy (ou Loki est
+    muet) : on ne sait pas, donc Faux."""
+    vu = False
+    for ligne in lignes or []:
+        try:
+            d = json.loads(ligne)
+            ecart = d["ts"] - debut
+            chemin = d["request"]["uri"].split("?")[0].replace("-", "").lower()
+        except (ValueError, KeyError, TypeError):
+            continue
+        if chemin.endswith(f"/items/{item_id}/playbackinfo") and -120 <= ecart <= 10:
+            return False
+        if chemin.endswith("/sessions/playing") and abs(ecart) <= 10:
+            vu = True
+    return vu
 
 
 def _appli_pour(devices, uid, appareil, ref):
@@ -303,6 +356,37 @@ class JellyfinActivity(commands.Cog):
             txt += f" / {_hms(duree)} ({round(pos * 100 / duree)} %)"
         return txt
 
+    async def _hors_ligne(self, entry):
+        """« 📥 **HORS LIGNE** » quand la lecture part d'un fichier téléchargé.
+
+        shortcut: une lecture faite sans AUCUN réseau n'est jamais signalée à Jellyfin par
+        l'appli, donc invisible ici ; à revoir si Streamyfin se met à la rejouer."""
+        iid = (entry.get("ItemId") or "").replace("-", "").lower()
+        if not (iid and self.bot.loki.enabled):
+            return None
+        ref = _entry_dt(entry)
+        # les accès Caddy mettent quelques secondes à arriver dans Loki
+        age = (datetime.now(timezone.utc) - ref).total_seconds()
+        if 0 <= age < 15:
+            await asyncio.sleep(15 - age)
+        logql = ('{job="caddy"} |~ `(?i)/Sessions/Playing"|'
+                 f'/Items/({iid}|{uuid.UUID(iid)})/PlaybackInfo`')
+        rows = await self.bot.loki.query_since(logql, (ref.timestamp() - 120) * 1e9)
+        if _lecture_locale([x[2] for x in rows or []], iid, ref.timestamp()):
+            return "📥 **HORS LIGNE** (fichier téléchargé)"
+        return None
+
+    async def _ligne(self, entry):
+        if (entry.get("Type") or "").lower() == "userdownloadingcontent":
+            item = None
+            if entry.get("UserId") and entry.get("ItemId"):
+                item = await self._client().aget(
+                    f"/Users/{entry['UserId']}/Items/{entry['ItemId']}", quiet=True)
+            ligne = _ligne_telechargement(entry, item, self.cfg.tz)
+            if ligne:
+                return ligne
+        return self._format(entry, extra=await self._extra(entry))
+
     async def _extra(self, entry):
         t = (entry.get("Type") or "").lower()
         try:
@@ -312,7 +396,10 @@ class JellyfinActivity(commands.Cog):
             if t == "videoplaybackstopped":
                 parts = [await self._appareil(entry), await self._timecode_arret(entry)]
                 return " — ".join(p for p in parts if p) or None
-            if t in ("sessionstarted", "sessionended", "videoplayback",
+            if t == "videoplayback":
+                parts = [await self._appareil(entry), await self._hors_ligne(entry)]
+                return " — ".join(p for p in parts if p) or None
+            if t in ("sessionstarted", "sessionended",
                      "audioplayback", "audioplaybackstopped"):
                 return await self._appareil(entry)
         except Exception:  # noqa: BLE001 — l'enrichissement ne doit jamais bloquer la ligne
@@ -373,7 +460,7 @@ class JellyfinActivity(commands.Cog):
         self._devices_cache = None     # idem /Devices
         for i, entry in enumerate(posts):
             try:
-                await ch.send(self._format(entry, extra=await self._extra(entry)))
+                await ch.send(await self._ligne(entry))
             except (discord.Forbidden, discord.NotFound):
                 # Panne DURABLE (droit d'écriture retiré, salon supprimé) : rejouer le
                 # même envoi voué à l'échec ne mène nulle part — on jette, et on le DIT.

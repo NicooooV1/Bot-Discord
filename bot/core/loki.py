@@ -8,7 +8,7 @@ Label contract (FROZEN — must match the Alloy/Promtail config on the Loki side
 - unit : systemd unit
 - level: journald vocabulary (emerg alert crit err warning notice info debug)
 - job  : systemd-journal | jellyfin | caddy | adguard | dolibarr (unit = source)
-Endpoint: http://10.3.10.123:3100 (LOKI_URL).
+Endpoint: http://10.3.10.117:3100 (LOKI_URL).
 """
 import logging
 import time

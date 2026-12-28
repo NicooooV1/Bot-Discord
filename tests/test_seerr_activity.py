@@ -7,7 +7,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from bot.cogs.seerr_activity import _fmt_media, _fmt_request  # noqa: E402
-from bot.cogs.jellyfin_activity import _hms, _RX_IP  # noqa: E402
+from bot.cogs.jellyfin_activity import (  # noqa: E402
+    _hms, _lecture_locale, _ligne_telechargement, _RX_IP, _RX_SUR)
 
 
 class TestFormatSeerr(unittest.TestCase):
@@ -28,6 +29,38 @@ class TestFormatSeerr(unittest.TestCase):
     def test_titre_inconnu(self):
         # titre non résolu (Seerr muet) : la ligne sort quand même, sans lever
         self.assertIn("**?**", _fmt_media("movie", None))
+
+
+class TestTelechargementEtHorsLigne(unittest.TestCase):
+    ID = "2e0ae2babbcfe1d8f1848a341d4e93d5"
+
+    def test_ligne_telechargement(self):
+        e = {"Date": "2026-12-28T11:01:57Z", "Name": "Nico est en train de télécharger Chapitre 1",
+             "ShortOverview": "Application : Streamyfin, Appareil : iPhone"}
+        item = {"SeriesName": "Série", "ParentIndexNumber": 0, "IndexNumber": 1,
+                "MediaSources": [{"Size": 1024 ** 3}]}
+        self.assertEqual(
+            _ligne_telechargement(e, item, "Europe/Paris"),
+            "⬇️ **TÉLÉCHARGEMENT** `2026-12-28 12:01:57` **Nico** — **Série — S0E1 — Chapitre 1**"
+            " — 1.0 Gio — **Streamyfin** (iPhone)")
+        # Jellyfin muet sur l'item : la ligne sort quand même
+        self.assertIn("**Chapitre 1**", _ligne_telechargement(e, None, "Europe/Paris"))
+        self.assertIsNone(_ligne_telechargement({"Name": "autre"}, None, "Europe/Paris"))
+
+    def test_appareil_titre_avec_sur(self):
+        self.assertEqual(_RX_SUR.search("X lit Assaut sur l'Académie sur iPhone").group(1), "iPhone")
+
+    def test_lecture_locale(self):
+        import json
+        import uuid
+        acces = lambda ts, uri: json.dumps({"ts": ts, "request": {"uri": uri}})  # noqa: E731
+        lecture = acces(1000.2, "/Sessions/Playing")
+        info = f"/Items/{uuid.UUID(self.ID)}/PlaybackInfo?userId=x"
+        self.assertTrue(_lecture_locale([lecture, "illisible"], self.ID, 1000))
+        self.assertFalse(_lecture_locale([acces(999, info), lecture], self.ID, 1000))
+        self.assertTrue(_lecture_locale([acces(500, info), lecture], self.ID, 1000))
+        # rien vu dans Caddy (Loki muet, client en direct) : ne rien affirmer
+        self.assertFalse(_lecture_locale([], self.ID, 1000))
 
 
 class TestTimecode(unittest.TestCase):
