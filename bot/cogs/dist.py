@@ -1,6 +1,6 @@
 """Cog /dist — whitelist du serveur de distribution Vivascol (CT122 fronote-dist).
 
-Le serveur de distribution (dist.nicov1.fr → CT122:80) livre Vivascol sous licence :
+Le serveur de distribution (dist.vivascol.fr → CT122:80) livre Vivascol sous licence :
 une IP non whitelistée qui tente d'installer (redeem/download/module) est refusée en
 403 ET journalisée côté serveur (`refused_log`). Ce cog ferme la boucle côté Discord :
 
@@ -481,7 +481,7 @@ class Dist(commands.Cog):
         await self.bot.wait_until_ready()
 
     # ------------------------------------------------------------------ propositions
-    # Demandes soumises via le formulaire du site vitrine (dist.nicov1.fr) : relues depuis
+    # Demandes soumises via le formulaire du site vitrine (vivascol.fr) : relues depuis
     # un curseur persisté (comme refus_watch) et postées dans un salon dédié « propositions ».
     @staticmethod
     def _safe(txt, limit=1024):
@@ -507,7 +507,7 @@ class Dist(commands.Cog):
         if guild is not None:
             cat = supervision_category(self.bot, guild)
             ch = await ensure_channel(self.bot, guild, "propositions", cat,
-                                      topic="Demandes reçues via le site vitrine dist.nicov1.fr",
+                                      topic="Demandes reçues via le site vitrine vivascol.fr",
                                       reason="salon des propositions Vivascol")
             if ch is not None:
                 return ch
@@ -534,7 +534,7 @@ class Dist(commands.Cog):
             contact.append("📞 " + self._safe(p.get("telephone"), 40))
         if contact:
             emb.add_field(name="Contact", value="\n".join(contact), inline=False)
-        emb.set_footer(text=f"proposition #{p.get('id')} · {p.get('at')} UTC · dist.nicov1.fr")
+        emb.set_footer(text=f"proposition #{p.get('id')} · {p.get('at')} UTC · vivascol.fr")
         return emb
 
     @tasks.loop(seconds=120)
@@ -806,7 +806,7 @@ class Dist(commands.Cog):
                 inline=True)
         await itx.followup.send(embed=emb)
 
-    @dist.command(name="propositions", description="Dernières demandes reçues via le site vitrine dist.nicov1.fr.")
+    @dist.command(name="propositions", description="Dernières demandes reçues via le site vitrine vivascol.fr.")
     @admin_check(require_admin_channel=False, cap="services")
     async def propositions(self, itx: discord.Interaction):
         if not await self._guard_enabled(itx):
