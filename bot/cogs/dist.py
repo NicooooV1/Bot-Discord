@@ -524,7 +524,7 @@ class Dist(commands.Cog):
         if p.get("effectif"):
             emb.add_field(name="Effectif", value=self._safe(p.get("effectif"), 60), inline=True)
         if p.get("modules"):
-            emb.add_field(name="Modules d'intérêt", value=self._safe(p.get("modules"), 200), inline=False)
+            emb.add_field(name="Modules d'intérêt", value=self._safe(p.get("modules"), 1000), inline=False)
         contact = []
         if p.get("contact"):
             contact.append("👤 " + self._safe(p.get("contact"), 120))
