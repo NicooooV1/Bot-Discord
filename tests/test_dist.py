@@ -1,4 +1,4 @@
-"""Tests du cog /dist (whitelist du serveur de distribution Fronote).
+"""Tests du cog /dist (whitelist du serveur de distribution Vivascol).
 
 Invariants ancrés ici :
   - le contrat footer « ip: <x> » entre la notification et ses boutons persistants

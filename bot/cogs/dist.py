@@ -1,6 +1,6 @@
-"""Cog /dist — whitelist du serveur de distribution Fronote (CT122 fronote-dist).
+"""Cog /dist — whitelist du serveur de distribution Vivascol (CT122 fronote-dist).
 
-Le serveur de distribution (dist.nicov1.fr → CT122:80) livre Fronote sous licence :
+Le serveur de distribution (dist.nicov1.fr → CT122:80) livre Vivascol sous licence :
 une IP non whitelistée qui tente d'installer (redeem/download/module) est refusée en
 403 ET journalisée côté serveur (`refused_log`). Ce cog ferme la boucle côté Discord :
 
@@ -146,10 +146,10 @@ class RefusedActionView(GatedView):
 
 
 class Dist(commands.Cog):
-    """Whitelist du serveur de distribution Fronote + veille des refus."""
+    """Whitelist du serveur de distribution Vivascol + veille des refus."""
 
     dist = app_commands.Group(name="dist",
-                              description="Serveur de distribution Fronote (whitelist d'IP)")
+                              description="Serveur de distribution Vivascol (whitelist d'IP)")
 
     def __init__(self, bot):
         self.bot = bot
@@ -257,7 +257,7 @@ class Dist(commands.Cog):
         kinds = ", ".join(KIND_LABEL.get(k, k) for k in sorted(info["kinds"]))
         emb = discord.Embed(
             title="🚫 Tentative d'installation refusée",
-            description=(f"L'IP **`{ip}`** a tenté d'installer Fronote sans être "
+            description=(f"L'IP **`{ip}`** a tenté d'installer Vivascol sans être "
                          f"whitelistée ({info['count']} requête(s) : {kinds})."),
             color=0xE01B24)
         emb.add_field(name="Première", value=f"{info['first']} UTC", inline=True)
@@ -396,7 +396,7 @@ class Dist(commands.Cog):
         return {"ok": "🟢", "warn": "🟠", "crit": "🔴"}.get(level, "⚪")
 
     def _push_influx(self, instances):
-        """Une ligne line-protocol par instance → dashboard Grafana « Parc Fronote »."""
+        """Une ligne line-protocol par instance → dashboard Grafana « Parc Vivascol »."""
         if not getattr(self.bot, "influx", None) or not self.bot.influx.enabled:
             return None
         lines = []
@@ -508,7 +508,7 @@ class Dist(commands.Cog):
             cat = supervision_category(self.bot, guild)
             ch = await ensure_channel(self.bot, guild, "propositions", cat,
                                       topic="Demandes reçues via le site vitrine dist.nicov1.fr",
-                                      reason="salon des propositions Fronote")
+                                      reason="salon des propositions Vivascol")
             if ch is not None:
                 return ch
         cid2 = getattr(self.bot.cfg, "dist_alert_channel_id", 0) or self.bot.cfg.alert_channel_id
@@ -571,7 +571,7 @@ class Dist(commands.Cog):
         host = inst.get("hostname") or f"instance #{inst.get('activation_id')}"
         color = 0xE01B24 if level == "crit" else 0xE5A50A
         emb = discord.Embed(
-            title=f"{self._park_dot(level)} Instance Fronote — {txt}",
+            title=f"{self._park_dot(level)} Instance Vivascol — {txt}",
             description=f"**{host}** ({inst.get('app_url') or 'URL ?'})",
             color=color)
         emb.add_field(name="Version", value=f"`{inst.get('app_version') or '?'}`", inline=True)
@@ -585,7 +585,7 @@ class Dist(commands.Cog):
         note = inst.get("note")
         if note:
             emb.add_field(name="Licence", value=str(note)[:200], inline=False)
-        emb.set_footer(text=f"activation #{inst.get('activation_id')} · parc Fronote")
+        emb.set_footer(text=f"activation #{inst.get('activation_id')} · parc Vivascol")
         return emb
 
     # ------------------------------------------------------------------ commandes
@@ -597,7 +597,7 @@ class Dist(commands.Cog):
             ephemeral=True)
         return False
 
-    @dist.command(name="autoriser", description="Whitelister une IP sur le serveur de distribution Fronote.")
+    @dist.command(name="autoriser", description="Whitelister une IP sur le serveur de distribution Vivascol.")
     @app_commands.describe(ip="IP publique du client", note="Mémo (ex. nom de l'établissement)")
     @admin_check(require_admin_channel=False, cap="services")
     async def autoriser(self, itx: discord.Interaction, ip: str, note: str = ""):
@@ -680,7 +680,7 @@ class Dist(commands.Cog):
                 f"❌ Échec : {(r or {}).get('status', 'serveur dist injoignable')}")
             return
         rows = r.get("allowlist") or []
-        emb = discord.Embed(title="📋 Whitelist — serveur de distribution Fronote",
+        emb = discord.Embed(title="📋 Whitelist — serveur de distribution Vivascol",
                             description=f"**{len(rows)}** IP autorisée(s).",
                             color=0x26A269)
         lines = [f"`{x.get('ip')}` — {x.get('note') or '(sans note)'} · {x.get('added_at')}"
@@ -743,7 +743,7 @@ class Dist(commands.Cog):
         # serait un total inventé : ce n'est qu'un plancher, et on le dit.
         cap = " (au moins — liste plafonnée à 200)" if len(rows) >= 200 else ""
         emb = discord.Embed(
-            title="🔑 Licences — serveur de distribution Fronote",
+            title="🔑 Licences — serveur de distribution Vivascol",
             description=f"**{len(rows)}** licence(s) émise(s){cap}, {actives} active(s). "
                         "20 plus récentes affichées.",
             color=0x3584E4)
@@ -790,7 +790,7 @@ class Dist(commands.Cog):
         # qu'un plancher (« au moins N »), pas le total du parc.
         cap = " (au moins — liste plafonnée à 500)" if len(instances) >= 500 else ""
         emb = discord.Embed(
-            title="🏫 Parc Fronote — écoles installées",
+            title="🏫 Parc Vivascol — écoles installées",
             description=(f"**{len(instances)}** instance(s){cap} · "
                          f"🔴 {crit} · 🟠 {warn} · 🟢 {len(instances) - crit - warn}"),
             color=0xE01B24 if crit else (0xE5A50A if warn else 0x26A269))
@@ -828,7 +828,7 @@ class Dist(commands.Cog):
         portee = (" (au moins — liste plafonnée à 100 ; 10 récentes affichées)"
                   if total >= 100 else " au total (10 récentes affichées)")
         emb = discord.Embed(
-            title="📩 Propositions — site vitrine Fronote",
+            title="📩 Propositions — site vitrine Vivascol",
             description=f"**{total}** demande(s){portee}.",
             color=0xB9772A)
         for p in rows:
