@@ -27,8 +27,79 @@ log = logging.getLogger("discord-bot.graphs")
 
 RANGES = [app_commands.Choice(name=r, value=r) for r in ("1h", "6h", "24h", "7d", "30d")]
 METRICS = [app_commands.Choice(name=n, value=v) for n, v in
-           (("CPU", "cpu"), ("RAM", "ram"), ("Disque", "disk"), ("Réseau", "net"),
-            ("Matériel (températures, ventilos, conso)", "hw"))]
+           (("CPU", "cpu"), ("RAM", "ram"), ("Disque", "disk"), ("Réseau", "net"))]
+
+# Graphes GLOBAUX (Nico 29/12) : données de tout le serveur, la cible est ignorée.
+# valeur -> (titre, unité, axe 0-100 %, [(étiquette(clé) -> str|None, mesure, champ,
+#           tag séparateur, filtre Flux, transformation, compteur cumulé)])
+# Une étiquette None écarte la série. AdGuard absent : son compteur ressemble à une
+# fenêtre glissante, un débit tiré de là serait faux.
+_CORETEMP = 'and r.sensor=="temp1" and r.chip=~/^platform_coretemp_[0-9]+$/'
+_DISQUES = {"/": "Système R820", "/mnt/nas-pbs": "NAS sauvegardes",
+            "/mnt/nas-media": "NAS médias", "/mnt/media": "Médias (NAS + R820)"}
+GLOBAL = {
+    "temp": ("Températures", "°C", False, [
+        (lambda k: f"CPU{int(k.rsplit('_', 1)[1]) + 1}", "node_hwmon_temp_celsius", "gauge",
+         "chip", _CORETEMP, None, False),
+        ({"Inlet Temp": "Air entrant", "Exhaust Temp": "Air sortant"}.get,
+         "node_ipmi_temperature_celsius", "gauge", "sensor", "", None, False),
+        (lambda k: "MikroTik", "mikrotik", "cpu_temp", None, "", None, False)]),
+    "disktemp": ("Températures des disques", "°C", False, [
+        (lambda k: f"R820 n°{k.rsplit(',', 1)[-1]}", "smartmon_temperature_celsius_raw_value",
+         "gauge", "type", "", None, False),
+        (lambda k: f"NAS {k}", "synology_disk", "temp_c", "disk_id", "", None, False)]),
+    "fans": ("Ventilateurs", "tr/min", False, [
+        (str, "node_ipmi_speed_rpm", "gauge", "sensor", "", None, False)]),
+    "power": ("Consommation", "W", False, [
+        (lambda k: "R820", "node_ipmi_power_watts", "gauge", None, "", None, False)]),
+    "load": ("Charge système", "processus", False, [
+        (lambda k, n=n: f"{n} min", "telegraf_system", f"load{n}", None,
+         'and r.host=="{node}"', None, False) for n in (1, 5, 15)]),
+    "equip": ("CPU des équipements", "%", True, [
+        (lambda k: "NAS", "synology", "cpu_idle_pct", None, "", lambda v: 100 - v, False),
+        (lambda k: "MikroTik", "mikrotik", "cpu_load", None, "", None, False)]),
+    "storage": ("Stockage", "%", True, [
+        (_DISQUES.get, "disk", "used_percent", "path", 'and r.host=="{node}"', None, False),
+        (lambda k: f"Disques des CT ({k})", "pve_thinpool", "data_percent", "pool", "",
+         None, False)]),
+    "wan": ("Débit Internet", "Mb/s", False, [
+        # veth CÔTÉ HÔTE de CT140 : bytes_sent de l'hôte = ce qui DESCEND (cf. wan_rates)
+        (lambda k, s=s: s, "net", f, None, 'and r.interface=="veth140i4"',
+         lambda v: v * 8e-6, True) for s, f in (("Descendant", "bytes_sent"),
+                                                  ("Montant", "bytes_recv"))]),
+    "speedtest": ("Speedtest", "Mb/s", False, [
+        (lambda k, s=s: s, "wan_speedtest", f, None, "", None, False)
+        for s, f in (("Descendant", "down_mbps"), ("Montant", "up_mbps"))]),
+    "latency": ("Latences", "ms", False, [
+        (lambda k: f"Ping {k}", "ping", "average_response_ms", "url", "", None, False),
+        (lambda k: f"DNS {k[0]} ({k[1]})", "dns_query", "query_time_ms",
+         ("domain", "resolver"), "and exists r.rcode", None, False)]),   # sans rcode = délai dépassé, noté 0 ms
+    "jellyfin": ("Jellyfin", "sessions", False, [
+        (lambda k, s=s: s, "jellyfin_sessions", f, None, "", None, False)
+        for s, f in (("Ouvertes", "active"), ("En lecture", "playing"),
+                     ("Transcodées", "transcoding"))]),
+    "torrents": ("qBittorrent", "Mo/s", False, [
+        (lambda k: "Réception", "qbittorrent", "dl_speed", None, "", lambda v: v / 1e6, False),
+        (lambda k: "Envoi", "qbittorrent", "session_ul", None, "", lambda v: v / 1e6, True)]),
+}
+GLOBAL_CHOICES = [app_commands.Choice(name=f"{t} (tout le serveur)", value=v)
+                  for v, (t, *_rest) in GLOBAL.items()]
+
+
+async def global_series(bot, m, rng):
+    """{étiquette: (ts, vals)} d'un graphe global, requêtes en parallèle."""
+    specs = GLOBAL[m][3]
+    node = bot.cfg.pve_node
+    res = await asyncio.gather(*(bot.influx.field_series(
+        meas, field, rng, key, where.format(node=node), rate)
+        for _, meas, field, key, where, _f, rate in specs))
+    out = {}
+    for (label, *_x, tf, _rate), got in zip(specs, res):
+        for k, (ts, vals) in sorted(got.items(), key=lambda kv: str(kv[0])):
+            name = label(k)
+            if name is not None:
+                out[name] = (ts, [tf(v) if (tf and v is not None) else v for v in vals])
+    return out
 
 # période /graph -> (timeframe RRD PVE, fenêtre en secondes à conserver)
 RRD_TF = {"1h": ("hour", 3600), "6h": ("day", 6 * 3600), "24h": ("day", 86400),
@@ -199,8 +270,9 @@ class Graphs(commands.Cog):
     # ------------------------------------------------------------- /graph
 
     @app_commands.command(description="Graphe d'une métrique pour un conteneur, une VM ou l'hôte R820.")
-    @app_commands.describe(metric="Métrique", target="Conteneur, VM ou hôte", range="Période")
-    @app_commands.choices(metric=METRICS, range=RANGES)
+    @app_commands.describe(metric="Métrique (« tout le serveur » : pas besoin de cible)",
+                           target="Conteneur, VM ou hôte", range="Période")
+    @app_commands.choices(metric=METRICS + GLOBAL_CHOICES, range=RANGES)
     @app_commands.autocomplete(target=target_autocomplete)
     @read_check(scope="channel", cap="graph")
     async def graph(self, itx: discord.Interaction,
@@ -213,10 +285,8 @@ class Graphs(commands.Cog):
         tgt = target or bot.cfg.pve_node
         m = metric.value
 
-        if m == "hw" and tgt != bot.cfg.pve_node:
-            await itx.followup.send("Le matériel (températures, ventilos, conso) n'est "
-                                    f"relevé que pour l'hôte `{bot.cfg.pve_node}`.")
-            return
+        if m in GLOBAL:
+            tgt = bot.cfg.pve_node      # données de tout le serveur : la cible ne compte pas
 
         avy = await self._avy_target(tgt)
         # Serveur de la cible : nœud/invité Aveyron -> AVY-<NŒUD>, sinon R820. Refus si le
@@ -256,9 +326,10 @@ class Graphs(commands.Cog):
         title = f"{metric.name} — {tgt} ({rng})"
         ylabel, pct, series = "%", True, {}
 
-        if m == "hw":
-            # CPU seul = CPU seul (Nico 29/12) ; le mélange CPU + matériel reste dans le rapport
-            series = await hw_series(bot, rng)
+        if m in GLOBAL:
+            name, ylabel, pct, _ = GLOBAL[m]
+            title = f"{name} ({rng})"
+            series = await global_series(bot, m, rng)
         elif m == "cpu" and is_host:
             series["CPU"] = await bot.influx.host_cpu_series(rng)
         elif m == "cpu":

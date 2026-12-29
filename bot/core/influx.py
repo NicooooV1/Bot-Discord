@@ -381,6 +381,29 @@ from(bucket:"{self._b}")
             vs.append(r.get("_value"))
         return out
 
+    async def field_series(self, measurement, field, rng="24h", key=None, where="", rate=False):
+        """{clé: (times, values)} d'un champ quelconque, pour les graphes globaux de /graph.
+        key = tag (ou tuple de tags) qui sépare les séries, None = une seule série ;
+        rate = compteur cumulé -> débit par seconde. Tout vient de constantes du code."""
+        rng = self._rng(rng)
+        deriv = "|> derivative(unit:1s, nonNegative:true)" if rate else ""
+        rows = await self.aq(
+            f'from(bucket:"{self._b}") |> range(start:-{rng}) '
+            f'|> filter(fn:(r)=> r._measurement=="{measurement}" and r._field=="{field}" {where}) '
+            f'|> aggregateWindow(every:{self._agg(rng)}, fn:mean, createEmpty:false) {deriv}')
+        out = {}
+        for r in rows:
+            k = (field if key is None else r.get(key) if isinstance(key, str)
+                 else tuple(r.get(x) for x in key))
+            ts, vs = out.setdefault(k, ([], []))
+            ts.append(r.get("_time"))
+            vs.append(r.get("_value"))
+        # plusieurs tables peuvent tomber sous la même clé : remettre dans l'ordre du temps
+        for k, (ts, vs) in out.items():
+            pts = sorted(zip(ts, vs), key=lambda p: p[0])
+            out[k] = ([t for t, _ in pts], [v for _, v in pts])
+        return out
+
     async def hwmon_temps(self):
         return await self.gauge_table("node_hwmon_temp_celsius")
 
