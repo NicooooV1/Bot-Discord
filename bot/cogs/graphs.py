@@ -27,7 +27,8 @@ log = logging.getLogger("discord-bot.graphs")
 
 RANGES = [app_commands.Choice(name=r, value=r) for r in ("1h", "6h", "24h", "7d", "30d")]
 METRICS = [app_commands.Choice(name=n, value=v) for n, v in
-           (("CPU", "cpu"), ("RAM", "ram"), ("Disque", "disk"), ("Réseau", "net"))]
+           (("CPU", "cpu"), ("RAM", "ram"), ("Disque", "disk"), ("Réseau", "net"),
+            ("Matériel (températures, ventilos, conso)", "hw"))]
 
 # période /graph -> (timeframe RRD PVE, fenêtre en secondes à conserver)
 RRD_TF = {"1h": ("hour", 3600), "6h": ("day", 6 * 3600), "24h": ("day", 86400),
@@ -212,6 +213,11 @@ class Graphs(commands.Cog):
         tgt = target or bot.cfg.pve_node
         m = metric.value
 
+        if m == "hw" and tgt != bot.cfg.pve_node:
+            await itx.followup.send("Le matériel (températures, ventilos, conso) n'est "
+                                    f"relevé que pour l'hôte `{bot.cfg.pve_node}`.")
+            return
+
         avy = await self._avy_target(tgt)
         # Serveur de la cible : nœud/invité Aveyron -> AVY-<NŒUD>, sinon R820. Refus si le
         # salon n'est pas de ce serveur (Nico 2026-08-26 : on ne mélange rien).
@@ -250,11 +256,11 @@ class Graphs(commands.Cog):
         title = f"{metric.name} — {tgt} ({rng})"
         ylabel, pct, series = "%", True, {}
 
-        if m == "cpu" and is_host:
-            # tout d'un coup, en % sur le même axe (Nico 04/12)
-            title = f"CPU & matériel — {tgt} ({rng})"
-            series = {"Utilisation CPU": await bot.influx.host_cpu_series(rng),
-                      **await hw_series(bot, rng)}
+        if m == "hw":
+            # CPU seul = CPU seul (Nico 29/12) ; le mélange CPU + matériel reste dans le rapport
+            series = await hw_series(bot, rng)
+        elif m == "cpu" and is_host:
+            series["CPU"] = await bot.influx.host_cpu_series(rng)
         elif m == "cpu":
             series["CPU"] = _scale(await bot.influx.ct_series(tgt, "cpu", rng), 100)
         elif m == "ram":
