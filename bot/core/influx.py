@@ -597,9 +597,11 @@ from(bucket:"{self._b}")
         return {"ping": ping, "speedtest": sp[0] if sp else {}, "max7d": mx[0] if mx else {}}
 
     async def vhost_uptime(self):
+        # Sites des VPS clients exclus : un VPS éteint par son client n'est pas une panne (Nico 01/01/2027).
         return await self.aq(
             f'from(bucket:"{self._b}") |> range(start:-4m) '
             f'|> filter(fn:(r)=> r._measurement=="http_response" and exists r.site '
+            f'and (not exists r.groupe or r.groupe!="redirection-vps") '
             f'and (r._field=="http_response_code" or r._field=="response_time")) '
             f'|> last() |> pivot(rowKey:["site"], columnKey:["_field"], valueColumn:"_value")')
 
