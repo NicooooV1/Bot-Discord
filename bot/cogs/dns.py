@@ -17,7 +17,7 @@ bot et aussi dans un salon spécifique avec les informations essentielles »)
    perdu en silence. Premier démarrage : on se cale sur le présent SANS rejouer
    l'historique (sinon chaque déploiement re-posterait 90 jours de journal).
 2. `dns_digest` (chaque heure pile) : embed dans #dns avec les compteurs de l'heure
-   ÉCOULÉE tels que RELEVÉS PAR CE COG (requêtes, bloquées, % , top domaines, top
+   ÉCOULÉE tels que RELEVÉS PAR CE COG (requêtes, bloquées, % , top services, top
    bloqués, top clients, latence moyenne). Ce sont les entrées effectivement vues par
    le sondage, pas une statistique AdGuard — le pied de page le dit.
 3. Pics (edge-trigger, espace d'alertes « dns », salon #alertes) : un client qui
@@ -26,7 +26,10 @@ bot et aussi dans un salon spécifique avec les informations essentielles »)
    DNS_SPIKE_QUERIES par cycle (défaut 600) = « probable boucle ou scan ». Le mot
    « probable » est volontaire : le cog constate un volume, il ne prouve pas une
    intention (règle « le bot réel dans ses mots »).
-4. `/dns stats` (lecture), `/dns top` (lecture), `/dns pause` (admin, persistant),
+   « Services » = sous-domaines regroupés (TikTok en utilise des dizaines, aucun n'entrait
+   dans le top 8) et sans l'hyperviseur, dont la supervision occupait les premières places.
+4. `/dns stats` (lecture), `/dns top` (lecture ; services = compteurs du bot sur 24 h, car
+   AdGuard ne donne que ses 100 premiers noms exacts), `/dns pause` (admin, persistant),
    `/dns bloquer <domaine>` / `/dns debloquer <domaine>` (admin : règle utilisateur
    AdGuard `||domaine^`, effet immédiat, visible dans /dns top).
 
@@ -85,6 +88,35 @@ KNOWN_CLIENTS = {
     "10.3.10.53": "AdGuard (lui-même)",
     "10.3.10.106": "bot Edmine (CT106)",
 }
+
+HYPERVISOR_IP = "10.3.10.200"
+
+# Domaine de base -> service affiché. Un domaine absent d'ici s'affiche tel quel.
+SERVICES = {d: name for name, doms in {
+    "TikTok": "tiktok.com tiktokv.com tiktokv.eu tiktokv.us tiktokcdn.com tiktokcdn-eu.com "
+              "tiktokcdn-us.com tiktokw.eu ttwstatic.com ibytedtos.com ibyteimg.com "
+              "byteoversea.com musical.ly",
+    "YouTube": "youtube.com youtu.be ytimg.com googlevideo.com ggpht.com youtube-nocookie.com",
+    "Google": "google.com google.fr googleapis.com gstatic.com gvt1.com gvt2.com pki.goog "
+              "googleusercontent.com google-analytics.com doubleclick.net app-measurement.com "
+              "googlesyndication.com googletagmanager.com googleadservices.com",
+    "Apple": "apple.com icloud.com aaplimg.com apple-dns.net cdn-apple.com mzstatic.com "
+             "icloud-content.com",
+    "Microsoft": "microsoft.com live.com office.com msn.com bing.com windows.com skype.com "
+                 "windowsupdate.com msftconnecttest.com msftncsi.com",
+    "Xbox": "xboxlive.com gamepass.com xbox.com",
+    "Discord": "discord.com discord.gg discordapp.com discordapp.net",
+    "Snapchat": "snapchat.com sc-cdn.net sc-gw.com",
+    "Instagram": "instagram.com cdninstagram.com",
+    "Facebook": "facebook.com facebook.net fbcdn.net",
+    "WhatsApp": "whatsapp.net whatsapp.com",
+    "Spotify": "spotify.com scdn.co spotifycdn.com",
+    "Netflix": "netflix.com nflxvideo.net nflximg.net nflxso.net nflxext.com",
+    "Opera": "opera.com opera-api.com opera-api2.com opera.software operacdn.com opera-mini.net",
+    "Epic Games": "epicgames.com epicgames.dev",
+    "GitHub": "github.com githubusercontent.com ghcr.io",
+    "TMDB": "themoviedb.org tmdb.org",
+}.items() for d in doms.split()}
 
 
 # ============================================================ fonctions pures (testées)
@@ -154,6 +186,23 @@ def newer_than(entries, cursor):
     if cursor is None:
         return list(entries)
     return [e for e in entries if e["time"] > cursor]
+
+
+def service_of(name):
+    """« v45.tiktokcdn-eu.com » -> « TikTok » ; service inconnu -> domaine de base."""
+    # shortcut: domaine de base = 2 derniers labels (« x.co.uk » -> « co.uk »), passer à
+    # la Public Suffix List si ces domaines deviennent fréquents
+    base = ".".join(name.lower().rstrip(".").split(".")[-2:])
+    return SERVICES.get(base, base)
+
+
+def services_24h(hours, current, now):
+    """Total par service : heures archivées de moins de 24 h + heure en cours."""
+    total = Counter(current)
+    for started, counts in hours:
+        if now - dt.datetime.fromisoformat(started) < dt.timedelta(hours=24):
+            total.update(counts)
+    return total
 
 
 def client_label(ip):
@@ -272,7 +321,7 @@ class HourCounters:
         self.total = 0
         self.blocked = 0
         self.elapsed_sum = 0.0
-        self.domains = Counter()
+        self.services = Counter()
         self.blocked_domains = Counter()
         self.clients = Counter()
         self.blocked_clients = Counter()
@@ -282,7 +331,8 @@ class HourCounters:
         for e in entries:
             self.total += 1
             self.elapsed_sum += e["elapsed_ms"]
-            self.domains[e["name"]] += 1
+            if e["client"] != HYPERVISOR_IP:
+                self.services[service_of(e["name"])] += 1
             self.clients[e["client"]] += 1
             if e["blocked"]:
                 self.blocked += 1
@@ -308,7 +358,7 @@ def digest_embed(hc, poll_seconds):
 
         def top(counter, n=TOP_N, label=lambda k: _safe(k, 45)):
             return "\n".join(f"`{v:>4}` {label(k)}" for k, v in counter.most_common(n)) or "—"
-        emb.add_field(name="Top domaines", value=top(hc.domains), inline=False)
+        emb.add_field(name="Top services (hors hyperviseur)", value=top(hc.services), inline=False)
         emb.add_field(name="Top bloqués", value=top(hc.blocked_domains), inline=False)
         emb.add_field(name="Top clients",
                       value=top(hc.clients, label=client_label), inline=False)
@@ -481,6 +531,10 @@ class Dns(commands.Cog):
     @tasks.loop(time=[dt.time(h, 0) for h in range(24)])
     async def dns_digest(self):
         hc, self.hour = self.hour, HourCounters()
+        hours = self.bot.state.get("dns_services_24h") or []
+        # 50 services par heure suffisent à un top 8 et bornent state.json
+        self.bot.state.set("dns_services_24h", (
+            hours + [[hc.started.isoformat(), dict(hc.services.most_common(50))]])[-24:])
         ch = await self._channel(self.channel_id, "#dns")
         if ch is None:
             return
@@ -567,7 +621,7 @@ class Dns(commands.Cog):
         emb.set_footer(text="Lecture AdGuard Home via son API · #dns = bloquées + bilan horaire")
         await itx.followup.send(embed=emb)
 
-    @dns.command(name="top", description="Top domaines / bloqués / clients (fenêtre AdGuard).")
+    @dns.command(name="top", description="Top services (24 h) / bloqués / clients (90 j).")
     @read_check()
     async def dns_top(self, itx: discord.Interaction):
         await itx.response.defer()
@@ -585,14 +639,17 @@ class Dns(commands.Cog):
                 for k, v in item.items():
                     rows.append(f"`{v:>6}` {label(k)}")
             return "\n".join(rows) or "—"
-        emb = discord.Embed(title="📊 DNS — tops (fenêtre de stats AdGuard, 90 j)",
-                            color=fmt.GREEN)
-        emb.add_field(name="Domaines les plus demandés", value=top("top_queried_domains"),
+        emb = discord.Embed(title="📊 DNS — tops", color=fmt.GREEN)
+        services = services_24h(self.bot.state.get("dns_services_24h") or [],
+                                self.hour.services, dt.datetime.now(dt.timezone.utc))
+        emb.add_field(name="Services les plus demandés (24 h au plus, hors hyperviseur)",
+                      value="\n".join(f"`{v:>6}` {_safe(k, 45)}"
+                                      for k, v in services.most_common(TOP_N)) or "—",
                       inline=False)
-        emb.add_field(name="Domaines les plus bloqués", value=top("top_blocked_domains"),
+        emb.add_field(name="Domaines les plus bloqués (AdGuard, 90 j)", value=top("top_blocked_domains"),
                       inline=False)
-        emb.add_field(name="Clients", value=top("top_clients", client_label), inline=False)
-        emb.set_footer(text="Limité à 8 par catégorie · détail complet : UI AdGuard (VLAN 10)")
+        emb.add_field(name="Clients (AdGuard, 90 j)", value=top("top_clients", client_label), inline=False)
+        emb.set_footer(text="Limité à 8 par catégorie · services comptés par le bot · détail complet : UI AdGuard (VLAN 10)")
         await itx.followup.send(embed=emb)
 
     @dns.command(name="pause", description="Met en pause / reprend le flux DNS dans Discord (persistant).")

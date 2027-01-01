@@ -149,6 +149,23 @@ class TestCompteursEtRegles(unittest.TestCase):
         self.assertEqual(hc.blocked_domains["ads.example.net"], 1)
         self.assertEqual(hc.clients["10.3.20.120"], 3)
 
+    def test_services_regroupes_hors_hyperviseur(self):
+        t = "2026-08-28T17:59:30Z"
+        hc = dns.HourCounters()
+        hc.add(dns.parse_querylog({"data": [
+            _row(t, name="v45.tiktokcdn-eu.com"), _row(t, name="API16.tiktokv.eu."),
+            _row(t, name="nottiktok.com"),
+            _row(t, name="nicov1.fr", client=dns.HYPERVISOR_IP)]}))
+        self.assertEqual(hc.services, {"TikTok": 2, "nottiktok.com": 1})
+        self.assertEqual(hc.total, 4)            # l'hyperviseur reste dans les totaux
+        self.assertIn("TikTok", str(dns.digest_embed(hc, 60).to_dict()))
+
+    def test_services_24h(self):
+        now = dt.datetime(2026, 8, 28, 18, tzinfo=dt.timezone.utc)
+        hours = [["2026-08-27T17:00:00+00:00", {"TikTok": 100}],      # > 24 h : exclue
+                 ["2026-08-28T17:00:00+00:00", {"TikTok": 5}]]
+        self.assertEqual(dns.services_24h(hours, {"TikTok": 2}, now), {"TikTok": 7})
+
     def test_regles_utilisateur(self):
         rules, ch = dns.user_rules_toggle([], "bad.com", True)
         self.assertEqual((rules, ch), (["||bad.com^"], True))
